@@ -8,11 +8,15 @@ extends Node3D
 const BROADCAST_FOV: float = 55.0
 const BROADCAST_POS: Vector3 = Vector3(0.0, 5.4, 10.6)
 const BROADCAST_TARGET: Vector3 = Vector3(0.0, 1.55, -2.6)
+const HERO_SHOWCASE_POS: Vector3 = Vector3(0.0, 1.68, 5.05)
+const HERO_SHOWCASE_TARGET: Vector3 = Vector3(0.0, 1.40, 0.80)
+const HERO_ORBIT_RADIUS: float = 4.25
+const HERO_ORBIT_HEIGHT: float = 1.68
 const ORBIT_TARGET: Vector3 = Vector3(0.0, 1.65, -2.0)
 const ORBIT_RADIUS: float = 11.4
 const ORBIT_HEIGHT: float = 5.2
 const ORBIT_SPEED_RAD: float = 0.32
-const CAMERA_LERP_SPEED: float = 5.5
+const CAMERA_LERP_SPEED: float = 6.0
 const MAX_DELTA_SEC: float = 0.05
 
 var _world_environment: WorldEnvironment = null
@@ -45,6 +49,7 @@ var _active_team_primary: Color = Color("#1D4ED8")
 var _active_team_accent: Color = Color("#e4572e")
 
 var _orbit_enabled: bool = false
+var _hero_camera_mode: bool = false
 var _orbit_angle: float = 0.0
 var _initialized: bool = false
 
@@ -124,6 +129,22 @@ func set_orbit_enabled(enabled: bool) -> void:
 
 func is_orbit_enabled() -> bool:
 	return _orbit_enabled
+
+
+func set_hero_camera_mode(enabled: bool, snap_immediately: bool = false) -> void:
+	_hero_camera_mode = enabled
+	if snap_immediately and _camera != null and _camera.is_inside_tree():
+		_camera.fov = BROADCAST_FOV
+		if _hero_camera_mode:
+			_camera.position = HERO_SHOWCASE_POS
+			_camera.look_at(HERO_SHOWCASE_TARGET, Vector3.UP)
+		else:
+			_camera.position = BROADCAST_POS
+			_camera.look_at(BROADCAST_TARGET, Vector3.UP)
+
+
+func is_hero_camera_mode() -> bool:
+	return _hero_camera_mode
 
 
 func get_active_palette() -> VenuePaletteData:
@@ -389,16 +410,24 @@ func _snap_camera_to_broadcast() -> void:
 func _step_camera(dt: float) -> void:
 	if _camera == null or not _camera.is_inside_tree():
 		return
-	var desired_pos: Vector3 = BROADCAST_POS
-	var desired_target: Vector3 = BROADCAST_TARGET
+	var desired_pos: Vector3 = HERO_SHOWCASE_POS if _hero_camera_mode else BROADCAST_POS
+	var desired_target: Vector3 = HERO_SHOWCASE_TARGET if _hero_camera_mode else BROADCAST_TARGET
 	if _orbit_enabled:
 		_orbit_angle = fmod(_orbit_angle + ORBIT_SPEED_RAD * dt, TAU)
-		desired_pos = Vector3(
-			sin(_orbit_angle) * ORBIT_RADIUS,
-			ORBIT_HEIGHT,
-			ORBIT_TARGET.z + cos(_orbit_angle) * ORBIT_RADIUS
-		)
-		desired_target = ORBIT_TARGET
+		if _hero_camera_mode:
+			desired_pos = Vector3(
+				sin(_orbit_angle) * HERO_ORBIT_RADIUS,
+				HERO_ORBIT_HEIGHT,
+				HERO_SHOWCASE_TARGET.z + cos(_orbit_angle) * HERO_ORBIT_RADIUS
+			)
+			desired_target = HERO_SHOWCASE_TARGET
+		else:
+			desired_pos = Vector3(
+				sin(_orbit_angle) * ORBIT_RADIUS,
+				ORBIT_HEIGHT,
+				ORBIT_TARGET.z + cos(_orbit_angle) * ORBIT_RADIUS
+			)
+			desired_target = ORBIT_TARGET
 
 	var blend: float = 1.0 - exp(-CAMERA_LERP_SPEED * dt)
 	_camera.position = _camera.position.lerp(desired_pos, blend)

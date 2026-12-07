@@ -19,6 +19,7 @@ const DEFAULT_INTRO_FADE_SEC: float = 1.2
 @onready var _fill_light: DirectionalLight3D = %BootFillLight
 @onready var _boot_camera: Camera3D = %BootCamera
 @onready var _venue_stage: VenueStage = %VenueStage
+@onready var _rig_showcase: RigShowcaseController = %RigShowcase
 @onready var _world_display: TextureRect = %WorldDisplay
 @onready var _intro_fade_rect: ColorRect = %IntroFadeRect
 @onready var _boot_badge_panel: PanelContainer = %BootBadgePanel
@@ -48,6 +49,8 @@ func _ready() -> void:
 	if _venue_stage != null:
 		_venue_stage.bind_scene_nodes(_world_environment, _key_light, _fill_light, _boot_camera)
 		apply_venue(_active_preset_id, _active_team_primary, _active_team_accent)
+		if _rig_showcase != null:
+			_venue_stage.set_hero_camera_mode(_rig_showcase.get_view_mode() == RigShowcaseController.VIEW_MODE_1P, true)
 	else:
 		_active_palette = VenuePaletteData.create_preset(VenuePaletteData.PRESET_DRIVEWAY)
 		_configure_boot_hud()
@@ -98,6 +101,8 @@ func apply_venue(
 		venue_seed
 	)
 	_active_palette = _venue_stage.get_active_palette()
+	if _rig_showcase != null:
+		_rig_showcase.set_team_colors(_venue_stage.get_active_team_primary(), _active_palette.accent_color)
 	_sync_posterize_colors()
 	_configure_boot_hud()
 	return build_result
@@ -143,6 +148,10 @@ func get_perf_debug_hud() -> PerfDebugHud:
 
 func get_venue_stage() -> VenueStage:
 	return _venue_stage
+
+
+func get_rig_showcase() -> RigShowcaseController:
+	return _rig_showcase
 
 
 func get_showcase_hud() -> Phase1ShowcaseHud:
@@ -235,6 +244,14 @@ func _connect_signals() -> void:
 		_showcase_hud.posterize_toggle_requested.connect(_on_showcase_posterize_toggled)
 		_showcase_hud.intro_fade_button_pressed.connect(_on_showcase_intro_fade)
 		_showcase_hud.camera_orbit_toggled.connect(_on_showcase_orbit_toggled)
+		_showcase_hud.rig_view_mode_toggled.connect(_on_rig_view_mode_toggled)
+		_showcase_hud.rig_preset_cycled.connect(_on_rig_preset_cycled)
+		_showcase_hud.rig_wingspan_cycled.connect(_on_rig_wingspan_cycled)
+		_showcase_hud.rig_hair_cycled.connect(_on_rig_hair_cycled)
+		_showcase_hud.rig_accessories_cycled.connect(_on_rig_accessories_cycled)
+		_showcase_hud.rig_clip_cycled.connect(_on_rig_clip_cycled)
+		_showcase_hud.rig_flip_pressed.connect(_on_rig_flip_pressed)
+		_showcase_hud.rig_turntable_toggled.connect(_on_rig_turntable_toggled)
 
 	var bus: Node = get_node_or_null("/root/EventBus")
 	if bus != null:
@@ -283,6 +300,8 @@ func _configure_boot_hud() -> void:
 				_posterize_enabled,
 				_venue_stage.is_orbit_enabled()
 			)
+		if _rig_showcase != null:
+			_showcase_hud.sync_rig_state(_rig_showcase)
 
 
 func _on_showcase_venue_cycled(preset_id: StringName) -> void:
@@ -315,6 +334,72 @@ func _on_showcase_intro_fade() -> void:
 func _on_showcase_orbit_toggled(enabled: bool) -> void:
 	if _venue_stage != null:
 		_venue_stage.set_orbit_enabled(enabled)
+
+
+func _on_rig_view_mode_toggled() -> void:
+	if _rig_showcase == null:
+		return
+	var new_mode: StringName = _rig_showcase.toggle_view_mode()
+	if _venue_stage != null:
+		_venue_stage.set_hero_camera_mode(new_mode == RigShowcaseController.VIEW_MODE_1P, false)
+	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
+
+
+func _on_rig_preset_cycled() -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.cycle_hero_preset()
+	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
+
+
+func _on_rig_wingspan_cycled() -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.cycle_wingspan_compare()
+	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
+
+
+func _on_rig_hair_cycled() -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.cycle_hair_style()
+	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
+
+
+func _on_rig_accessories_cycled() -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.cycle_accessories()
+	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
+
+
+func _on_rig_clip_cycled() -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.cycle_animation_clip()
+	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
+
+
+func _on_rig_flip_pressed() -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.flip_hero_front_back()
+	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
+
+
+func _on_rig_turntable_toggled() -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.toggle_turntable()
+	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
 
 
 func _on_root_viewport_resized() -> void:

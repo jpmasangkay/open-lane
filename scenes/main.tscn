@@ -1,9 +1,10 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene load_steps=6 format=3]
 
 [ext_resource type="Script" path="res://scripts/core/main_shell.gd" id="1_main_shell"]
 [ext_resource type="Script" path="res://scripts/ui/perf_debug_hud.gd" id="2_perf_debug_hud"]
 [ext_resource type="Script" path="res://scripts/rendering/venue_stage.gd" id="3_venue_stage"]
 [ext_resource type="Script" path="res://scripts/ui/phase1_showcase_hud.gd" id="4_showcase_hud"]
+[ext_resource type="Script" path="res://scripts/rig/rig_showcase_controller.gd" id="5_rig_showcase"]
 
 [node name="Main" type="Node"]
 script = ExtResource("1_main_shell")
@@ -29,6 +30,8 @@ transform = Transform3D(0.866025, -0.353553, 0.353553, 0.0, 0.707107, 0.707107, 
 light_energy = 1.6
 shadow_enabled = true
 shadow_blur = 0.0
+directional_shadow_mode = 0
+directional_shadow_max_distance = 36.0
 
 [node name="BootFillLight" type="DirectionalLight3D" parent="WorldSubViewport/WorldRoot"]
 unique_name_in_owner = true
@@ -45,6 +48,10 @@ current = true
 [node name="VenueStage" type="Node3D" parent="WorldSubViewport/WorldRoot"]
 unique_name_in_owner = true
 script = ExtResource("3_venue_stage")
+
+[node name="RigShowcase" type="Node3D" parent="WorldSubViewport/WorldRoot"]
+unique_name_in_owner = true
+script = ExtResource("5_rig_showcase")
 
 [node name="WorldDisplayLayer" type="CanvasLayer" parent="."]
 layer = 0
@@ -110,7 +117,7 @@ unique_name_in_owner = true
 layout_mode = 2
 mouse_filter = 2
 theme_override_font_sizes/font_size = 13
-text = "OPEN LANE | PHASE 1 SHOWCASE"
+text = "OPEN LANE | PHASE 2A RIG SHOWCASE"
 
 [node name="PerfDebugHud" type="Control" parent="HudLayer/HudRoot"]
 unique_name_in_owner = true

@@ -1,14 +1,24 @@
 class_name Phase1ShowcaseHud
 extends Control
-## Touch- and gamepad-friendly Phase 1 Showcase toolbar mounted on native HudLayer.
-## Cycles all 5 venue tiers, sample Narrative Bible teams, crowd reaction states,
-## 32-step posterize toggle, broadcast intro fade-up, and broadcast/orbit camera mode.
+## Touch- and gamepad-friendly Phase 1 + Phase 2A Showcase toolbar mounted on native HudLayer.
+## Row 1: Venues, Narrative Bible Teams, Crowd states, Posterize, Intro Fade, Camera Orbit.
+## Row 2: 1P Hero vs 6P 3v3 mode, Canonical Roster Presets, -6"/+6" Wingspan, 12 Hair Styles,
+## Accessories, 16+ Procedural Clips, Front/Back Flip, and Hero Turntable Spin.
 
 signal venue_cycle_requested(preset_id: StringName)
 signal team_cycle_requested(team_label: String, primary: Color, accent: Color, use_venue_default: bool)
 signal posterize_toggle_requested(enabled: bool)
 signal intro_fade_button_pressed()
 signal camera_orbit_toggled(enabled: bool)
+
+signal rig_view_mode_toggled()
+signal rig_preset_cycled()
+signal rig_wingspan_cycled()
+signal rig_hair_cycled()
+signal rig_accessories_cycled()
+signal rig_clip_cycled()
+signal rig_flip_pressed()
+signal rig_turntable_toggled()
 
 const VENUE_ORDER: Array[StringName] = [
 	VenuePaletteData.PRESET_DRIVEWAY,
@@ -58,6 +68,15 @@ var _orbit_on: bool = false
 var _bar_visible: bool = true
 var _accent_color: Color = Color("#e4572e")
 
+var _rig_view_mode: StringName = RigShowcaseController.VIEW_MODE_1P
+var _rig_hero_label: String = "Key #7"
+var _rig_wingspan_label: String = "SPAN: +0\""
+var _rig_hair_label: String = "short_fade"
+var _rig_gear_label: String = "Default"
+var _rig_clip_label: String = "idle"
+var _rig_facing_back: bool = false
+var _rig_turntable_on: bool = false
+
 var _accent_strip: ColorRect = null
 var _toolbar_panel: PanelContainer = null
 var _venue_btn: Button = null
@@ -69,7 +88,18 @@ var _posterize_btn: Button = null
 var _fade_btn: Button = null
 var _cam_btn: Button = null
 var _collapse_btn: Button = null
-var _buttons: Array[Button] = []
+
+var _view_mode_btn: Button = null
+var _hero_btn: Button = null
+var _span_btn: Button = null
+var _hair_btn: Button = null
+var _gear_btn: Button = null
+var _clip_btn: Button = null
+var _flip_btn: Button = null
+var _spin_btn: Button = null
+
+var _row1_buttons: Array[Button] = []
+var _row2_buttons: Array[Button] = []
 
 
 func _ready() -> void:
@@ -95,6 +125,21 @@ func sync_state(
 	_crowd_state = crowd_state
 	_posterize_on = posterize_enabled
 	_orbit_on = orbit_enabled
+	_refresh_labels()
+	_apply_theme()
+
+
+func sync_rig_state(showcase: RigShowcaseController) -> void:
+	if showcase == null:
+		return
+	_rig_view_mode = showcase.get_view_mode()
+	_rig_hero_label = showcase.get_hero_label()
+	_rig_wingspan_label = showcase.get_wingspan_label()
+	_rig_hair_label = String(showcase.get_current_hair_id())
+	_rig_gear_label = showcase.get_current_accessory_label()
+	_rig_clip_label = String(showcase.get_current_clip_id())
+	_rig_facing_back = showcase.is_hero_facing_back()
+	_rig_turntable_on = showcase.is_turntable_enabled()
 	_refresh_labels()
 	_apply_theme()
 
@@ -171,7 +216,7 @@ func _build_ui() -> void:
 	_accent_strip.offset_bottom = 4.0
 	add_child(_accent_strip)
 
-	# Bottom showcase control dock
+	# Bottom showcase control dock (2 compact rows: Phase 1 Venue + Phase 2A Rigs/Anims)
 	var dock_box: VBoxContainer = VBoxContainer.new()
 	dock_box.name = "ShowcaseDock"
 	dock_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -179,12 +224,12 @@ func _build_ui() -> void:
 	dock_box.anchor_right = 1.0
 	dock_box.anchor_top = 1.0
 	dock_box.anchor_bottom = 1.0
-	dock_box.offset_left = 14.0
-	dock_box.offset_right = -14.0
-	dock_box.offset_top = -104.0
-	dock_box.offset_bottom = -12.0
+	dock_box.offset_left = 12.0
+	dock_box.offset_right = -12.0
+	dock_box.offset_top = -142.0
+	dock_box.offset_bottom = -10.0
 	dock_box.alignment = BoxContainer.ALIGNMENT_END
-	dock_box.add_theme_constant_override("separation", 6)
+	dock_box.add_theme_constant_override("separation", 4)
 	add_child(dock_box)
 
 	var top_row: HBoxContainer = HBoxContainer.new()
@@ -192,7 +237,7 @@ func _build_ui() -> void:
 	top_row.alignment = BoxContainer.ALIGNMENT_END
 	dock_box.add_child(top_row)
 
-	_collapse_btn = _make_button("CollapseBtn", "HIDE BAR", 92.0)
+	_collapse_btn = _make_button("CollapseBtn", "HIDE BAR", 88.0, 30.0)
 	_collapse_btn.pressed.connect(_on_collapse_pressed)
 	top_row.add_child(_collapse_btn)
 
@@ -202,81 +247,120 @@ func _build_ui() -> void:
 	dock_box.add_child(_toolbar_panel)
 
 	var margin: MarginContainer = MarginContainer.new()
-	margin.add_theme_constant_override("margin_left", 8)
-	margin.add_theme_constant_override("margin_right", 8)
-	margin.add_theme_constant_override("margin_top", 6)
-	margin.add_theme_constant_override("margin_bottom", 6)
+	margin.add_theme_constant_override("margin_left", 6)
+	margin.add_theme_constant_override("margin_right", 6)
+	margin.add_theme_constant_override("margin_top", 5)
+	margin.add_theme_constant_override("margin_bottom", 5)
 	_toolbar_panel.add_child(margin)
 
-	var row: HBoxContainer = HBoxContainer.new()
-	row.name = "ControlsRow"
-	row.add_theme_constant_override("separation", 6)
-	margin.add_child(row)
+	var rows_vbox: VBoxContainer = VBoxContainer.new()
+	rows_vbox.add_theme_constant_override("separation", 5)
+	margin.add_child(rows_vbox)
 
-	_venue_btn = _make_button("VenueBtn", "VENUE", 168.0)
+	# Row 1: Venues, Teams, Crowd, Posterize, Intro Fade, Camera
+	var row1: HBoxContainer = HBoxContainer.new()
+	row1.name = "VenueControlsRow"
+	row1.add_theme_constant_override("separation", 5)
+	rows_vbox.add_child(row1)
+
+	_venue_btn = _make_button("VenueBtn", "VENUE", 156.0, 34.0)
 	_venue_btn.pressed.connect(cycle_venue)
-	row.add_child(_venue_btn)
+	row1.add_child(_venue_btn)
 
-	_team_btn = _make_button("TeamBtn", "TEAM", 184.0)
+	_team_btn = _make_button("TeamBtn", "TEAM", 174.0, 34.0)
 	_team_btn.pressed.connect(cycle_team)
-	row.add_child(_team_btn)
+	row1.add_child(_team_btn)
 
-	_idle_btn = _make_button("IdleBtn", "IDLE", 68.0)
+	_idle_btn = _make_button("IdleBtn", "IDLE", 60.0, 34.0)
 	_idle_btn.pressed.connect(_on_crowd_pressed.bind(CrowdSystem.STATE_IDLE))
-	row.add_child(_idle_btn)
+	row1.add_child(_idle_btn)
 
-	_cheer_btn = _make_button("CheerBtn", "CHEER", 76.0)
+	_cheer_btn = _make_button("CheerBtn", "CHEER", 68.0, 34.0)
 	_cheer_btn.pressed.connect(_on_crowd_pressed.bind(CrowdSystem.STATE_CHEER))
-	row.add_child(_cheer_btn)
+	row1.add_child(_cheer_btn)
 
-	_groan_btn = _make_button("GroanBtn", "GROAN", 78.0)
+	_groan_btn = _make_button("GroanBtn", "GROAN", 70.0, 34.0)
 	_groan_btn.pressed.connect(_on_crowd_pressed.bind(CrowdSystem.STATE_GROAN))
-	row.add_child(_groan_btn)
+	row1.add_child(_groan_btn)
 
-	_posterize_btn = _make_button("PosterizeBtn", "POSTERIZE: OFF", 136.0)
+	_posterize_btn = _make_button("PosterizeBtn", "POSTERIZE: OFF", 124.0, 34.0)
 	_posterize_btn.pressed.connect(_on_posterize_pressed)
-	row.add_child(_posterize_btn)
+	row1.add_child(_posterize_btn)
 
-	_fade_btn = _make_button("IntroFadeBtn", "INTRO 1.2s", 98.0)
+	_fade_btn = _make_button("IntroFadeBtn", "INTRO 1.2s", 90.0, 34.0)
 	_fade_btn.pressed.connect(_on_intro_fade_pressed)
-	row.add_child(_fade_btn)
+	row1.add_child(_fade_btn)
 
-	_cam_btn = _make_button("CameraBtn", "CAM: BCAST", 108.0)
+	_cam_btn = _make_button("CameraBtn", "CAM: BCAST", 102.0, 34.0)
 	_cam_btn.pressed.connect(_on_cam_pressed)
-	row.add_child(_cam_btn)
+	row1.add_child(_cam_btn)
 
-	_buttons = [
-		_venue_btn,
-		_team_btn,
-		_idle_btn,
-		_cheer_btn,
-		_groan_btn,
-		_posterize_btn,
-		_fade_btn,
-		_cam_btn,
-	]
+	# Row 2: Phase 2A Rigs, Wingspan, 12 Hair Styles, Accessories, 16 Clips, Flip & Spin
+	var row2: HBoxContainer = HBoxContainer.new()
+	row2.name = "RigControlsRow"
+	row2.add_theme_constant_override("separation", 5)
+	rows_vbox.add_child(row2)
+
+	_view_mode_btn = _make_button("ViewModeBtn", "VIEW: 1P HERO", 122.0, 34.0)
+	_view_mode_btn.pressed.connect(func() -> void: rig_view_mode_toggled.emit())
+	row2.add_child(_view_mode_btn)
+
+	_hero_btn = _make_button("HeroPresetBtn", "PLAYER: Key #7", 142.0, 34.0)
+	_hero_btn.pressed.connect(func() -> void: rig_preset_cycled.emit())
+	row2.add_child(_hero_btn)
+
+	_span_btn = _make_button("WingspanBtn", "SPAN: +0\"", 112.0, 34.0)
+	_span_btn.pressed.connect(func() -> void: rig_wingspan_cycled.emit())
+	row2.add_child(_span_btn)
+
+	_hair_btn = _make_button("HairBtn", "HAIR: short_fade", 148.0, 34.0)
+	_hair_btn.pressed.connect(func() -> void: rig_hair_cycled.emit())
+	row2.add_child(_hair_btn)
+
+	_gear_btn = _make_button("GearBtn", "GEAR: Default", 146.0, 34.0)
+	_gear_btn.pressed.connect(func() -> void: rig_accessories_cycled.emit())
+	row2.add_child(_gear_btn)
+
+	_clip_btn = _make_button("ClipBtn", "ANIM: idle", 146.0, 34.0)
+	_clip_btn.pressed.connect(func() -> void: rig_clip_cycled.emit())
+	row2.add_child(_clip_btn)
+
+	_flip_btn = _make_button("FlipBtn", "FLIP: FRONT", 96.0, 34.0)
+	_flip_btn.pressed.connect(func() -> void: rig_flip_pressed.emit())
+	row2.add_child(_flip_btn)
+
+	_spin_btn = _make_button("SpinBtn", "SPIN: OFF", 84.0, 34.0)
+	_spin_btn.pressed.connect(func() -> void: rig_turntable_toggled.emit())
+	row2.add_child(_spin_btn)
+
+	_row1_buttons = [_venue_btn, _team_btn, _idle_btn, _cheer_btn, _groan_btn, _posterize_btn, _fade_btn, _cam_btn]
+	_row2_buttons = [_view_mode_btn, _hero_btn, _span_btn, _hair_btn, _gear_btn, _clip_btn, _flip_btn, _spin_btn]
 	_wire_gamepad_focus()
 
 
-func _make_button(btn_name: String, label: String, min_width: float) -> Button:
+func _make_button(btn_name: String, label: String, min_width: float, min_height: float) -> Button:
 	var btn: Button = Button.new()
 	btn.name = btn_name
 	btn.text = label
-	btn.custom_minimum_size = Vector2(min_width, 38.0)
+	btn.custom_minimum_size = Vector2(min_width, min_height)
 	btn.focus_mode = Control.FOCUS_ALL
-	btn.add_theme_font_size_override("font_size", 12)
+	btn.add_theme_font_size_override("font_size", 11)
 	return btn
 
 
 func _wire_gamepad_focus() -> void:
-	var count: int = _buttons.size()
+	var count: int = _row1_buttons.size()
 	for i: int in range(count):
-		var curr: Button = _buttons[i]
-		var prev_btn: Button = _buttons[(i - 1 + count) % count]
-		var next_btn: Button = _buttons[(i + 1) % count]
-		curr.focus_neighbor_left = curr.get_path_to(prev_btn)
-		curr.focus_neighbor_right = curr.get_path_to(next_btn)
-		curr.focus_neighbor_top = curr.get_path_to(_collapse_btn)
+		var b1: Button = _row1_buttons[i]
+		var b2: Button = _row2_buttons[i]
+		b1.focus_neighbor_left = b1.get_path_to(_row1_buttons[(i - 1 + count) % count])
+		b1.focus_neighbor_right = b1.get_path_to(_row1_buttons[(i + 1) % count])
+		b1.focus_neighbor_top = b1.get_path_to(_collapse_btn)
+		b1.focus_neighbor_bottom = b1.get_path_to(b2)
+
+		b2.focus_neighbor_left = b2.get_path_to(_row2_buttons[(i - 1 + count) % count])
+		b2.focus_neighbor_right = b2.get_path_to(_row2_buttons[(i + 1) % count])
+		b2.focus_neighbor_top = b2.get_path_to(b1)
 	_collapse_btn.focus_neighbor_bottom = _collapse_btn.get_path_to(_venue_btn)
 
 
@@ -288,7 +372,24 @@ func _refresh_labels() -> void:
 	if _posterize_btn != null:
 		_posterize_btn.text = "POSTERIZE: ON" if _posterize_on else "POSTERIZE: OFF"
 	if _cam_btn != null:
-		_cam_btn.text = "CAM: ORBIT" if _orbit_on else "CAM: BCAST"
+		_cam_btn.text = "CAM: ORBIT" if _orbit_on else "CAM: FIXED"
+
+	if _view_mode_btn != null:
+		_view_mode_btn.text = "VIEW: 6P 3V3" if _rig_view_mode == RigShowcaseController.VIEW_MODE_6P else "VIEW: 1P HERO"
+	if _hero_btn != null:
+		_hero_btn.text = "PLAYER: %s" % _rig_hero_label
+	if _span_btn != null:
+		_span_btn.text = _rig_wingspan_label
+	if _hair_btn != null:
+		_hair_btn.text = "HAIR: %s" % _rig_hair_label
+	if _gear_btn != null:
+		_gear_btn.text = "GEAR: %s" % _rig_gear_label
+	if _clip_btn != null:
+		_clip_btn.text = "ANIM: %s" % _rig_clip_label
+	if _flip_btn != null:
+		_flip_btn.text = "FLIP: BACK" if _rig_facing_back else "FLIP: FRONT"
+	if _spin_btn != null:
+		_spin_btn.text = "SPIN: ON" if _rig_turntable_on else "SPIN: OFF"
 
 
 func _apply_theme() -> void:
@@ -303,18 +404,22 @@ func _apply_theme() -> void:
 		panel_style.set_corner_radius_all(3)
 		_toolbar_panel.add_theme_stylebox_override("panel", panel_style)
 
-	for btn: Button in _buttons:
-		var active: bool = false
-		if btn == _idle_btn and _crowd_state == CrowdSystem.STATE_IDLE:
-			active = true
-		elif btn == _cheer_btn and _crowd_state == CrowdSystem.STATE_CHEER:
-			active = true
-		elif btn == _groan_btn and _crowd_state == CrowdSystem.STATE_GROAN:
-			active = true
-		elif btn == _posterize_btn and _posterize_on:
-			active = true
-		elif btn == _cam_btn and _orbit_on:
-			active = true
+	for btn: Button in _row1_buttons:
+		var active: bool = (
+			(btn == _idle_btn and _crowd_state == CrowdSystem.STATE_IDLE)
+			or (btn == _cheer_btn and _crowd_state == CrowdSystem.STATE_CHEER)
+			or (btn == _groan_btn and _crowd_state == CrowdSystem.STATE_GROAN)
+			or (btn == _posterize_btn and _posterize_on)
+			or (btn == _cam_btn and _orbit_on)
+		)
+		_style_button(btn, active)
+
+	for btn: Button in _row2_buttons:
+		var active: bool = (
+			(btn == _view_mode_btn and _rig_view_mode == RigShowcaseController.VIEW_MODE_6P)
+			or (btn == _flip_btn and _rig_facing_back)
+			or (btn == _spin_btn and _rig_turntable_on)
+		)
 		_style_button(btn, active)
 
 	if _collapse_btn != null:

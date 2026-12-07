@@ -2,9 +2,11 @@ shader_type spatial;
 render_mode cull_back, depth_draw_opaque;
 
 // Flat-shaded low-poly 3-step toon ramp shader for Godot 4.7.2 Compatibility (GLES3).
-// Tone-balanced against additive multi-light accumulation (key 1.6 + fill 0.5 + <= 4 fixtures)
-// so courts remain the brightest readable surface (~0.70-0.86 luma) without clipping wood/concrete
-// to pure white, while painted white court lines (~0.98 luma) stay razor-sharp.
+// Supports:
+//  - Static venue meshes (explicit flat face NORMAL)
+//  - GPU-skinned character rigs (smooth outline NORMAL in vertex stage + flat face NORMAL
+//    derived per-triangle in fragment() via dFdx/dFdy when derive_flat_normals = 1.0)
+//  - Tone-balanced multi-light accumulation cap (court always brightest, never clipped white)
 
 uniform vec4 albedo_tint : source_color = vec4(1.0, 1.0, 1.0, 1.0);
 uniform vec4 team_accent_color : source_color = vec4(0.95, 0.66, 0.0, 1.0);
@@ -12,6 +14,7 @@ uniform float team_accent_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float use_alpha_accent_mask : hint_range(0.0, 1.0) = 0.0;
 uniform float use_alpha_emissive_mask : hint_range(0.0, 1.0) = 0.0;
 uniform float use_instance_custom_tint : hint_range(0.0, 1.0) = 0.0;
+uniform float derive_flat_normals : hint_range(0.0, 1.0) = 0.0;
 
 uniform float shadow_band_low : hint_range(-0.5, 0.8) = 0.14;
 uniform float shadow_band_high : hint_range(0.1, 1.0) = 0.56;
@@ -31,6 +34,20 @@ void vertex() {
 }
 
 void fragment() {
+	// Derive razor-sharp flat-shaded face normals from view-space derivatives for GPU-skinned
+	// characters whose vertex NORMAL stores smooth corner normals for watertight outline extrusion.
+	if (derive_flat_normals > 0.5) {
+		vec3 flat_n = cross(dFdx(VERTEX), dFdy(VERTEX));
+		float flat_len = length(flat_n);
+		if (flat_len > 0.00001) {
+			flat_n /= flat_len;
+			if (dot(flat_n, NORMAL) < 0.0) {
+				flat_n = -flat_n;
+			}
+			NORMAL = flat_n;
+		}
+	}
+
 	vec3 base_color = v_vertex_color.rgb * albedo_tint.rgb;
 	float baked_luma = clamp(max(v_vertex_color.r, max(v_vertex_color.g, v_vertex_color.b)), 0.18, 1.0);
 
