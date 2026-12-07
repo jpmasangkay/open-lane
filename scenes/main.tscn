@@ -1,7 +1,9 @@
-[gd_scene load_steps=3 format=3]
+[gd_scene load_steps=5 format=3]
 
 [ext_resource type="Script" path="res://scripts/core/main_shell.gd" id="1_main_shell"]
 [ext_resource type="Script" path="res://scripts/ui/perf_debug_hud.gd" id="2_perf_debug_hud"]
+[ext_resource type="Script" path="res://scripts/rendering/venue_stage.gd" id="3_venue_stage"]
+[ext_resource type="Script" path="res://scripts/ui/phase1_showcase_hud.gd" id="4_showcase_hud"]
 
 [node name="Main" type="Node"]
 script = ExtResource("1_main_shell")
@@ -26,6 +28,7 @@ unique_name_in_owner = true
 transform = Transform3D(0.866025, -0.353553, 0.353553, 0.0, 0.707107, 0.707107, -0.5, -0.612372, 0.612372, 0.0, 8.0, 4.0)
 light_energy = 1.6
 shadow_enabled = true
+shadow_blur = 0.0
 
 [node name="BootFillLight" type="DirectionalLight3D" parent="WorldSubViewport/WorldRoot"]
 unique_name_in_owner = true
@@ -35,9 +38,13 @@ shadow_enabled = false
 
 [node name="BootCamera" type="Camera3D" parent="WorldSubViewport/WorldRoot"]
 unique_name_in_owner = true
-transform = Transform3D(1.0, 0.0, 0.0, 0.0, 0.906308, 0.422618, 0.0, -0.422618, 0.906308, 0.0, 4.8, 9.0)
+transform = Transform3D(1.0, 0.0, 0.0, 0.0, 0.906308, 0.422618, 0.0, -0.422618, 0.906308, 0.0, 5.4, 10.6)
 fov = 55.0
 current = true
+
+[node name="VenueStage" type="Node3D" parent="WorldSubViewport/WorldRoot"]
+unique_name_in_owner = true
+script = ExtResource("3_venue_stage")
 
 [node name="WorldDisplayLayer" type="CanvasLayer" parent="."]
 layer = 0
@@ -58,6 +65,17 @@ mouse_filter = 2
 expand_mode = 1
 stretch_mode = 0
 
+[node name="IntroFadeRect" type="ColorRect" parent="WorldDisplayLayer"]
+unique_name_in_owner = true
+visible = false
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.03, 0.035, 0.045, 0)
+
 [node name="HudLayer" type="CanvasLayer" parent="."]
 layer = 10
 
@@ -75,8 +93,8 @@ unique_name_in_owner = true
 layout_mode = 0
 offset_left = 16.0
 offset_top = 16.0
-offset_right = 380.0
-offset_bottom = 72.0
+offset_right = 460.0
+offset_bottom = 74.0
 mouse_filter = 2
 
 [node name="BootBadgeMargin" type="MarginContainer" parent="HudLayer/HudRoot/BootBadgePanel"]
@@ -92,7 +110,7 @@ unique_name_in_owner = true
 layout_mode = 2
 mouse_filter = 2
 theme_override_font_sizes/font_size = 13
-text = "OPEN LANE | PHASE 0 BOOT SHELL"
+text = "OPEN LANE | PHASE 1 SHOWCASE"
 
 [node name="PerfDebugHud" type="Control" parent="HudLayer/HudRoot"]
 unique_name_in_owner = true
@@ -104,3 +122,14 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 script = ExtResource("2_perf_debug_hud")
+
+[node name="Phase1ShowcaseHud" type="Control" parent="HudLayer/HudRoot"]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("4_showcase_hud")

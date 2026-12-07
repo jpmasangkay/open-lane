@@ -51,6 +51,9 @@ func set_expanded(is_expanded: bool) -> void:
 	_apply_visibility()
 	if _expanded:
 		sample_metrics()
+	var bus: Node = get_node_or_null("/root/EventBus")
+	if bus != null and bus.has_signal("debug_hud_toggled"):
+		bus.emit_signal("debug_hud_toggled", _expanded)
 
 
 func is_expanded() -> bool:

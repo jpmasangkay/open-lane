@@ -2,36 +2,135 @@ class_name MainShell
 extends Node
 ## Dual-resolution boot shell: locks 3D world rendering to a 960x540 SubViewport
 ## with nearest-neighbor integer-ish scaling while rendering HUD/UI at native resolution.
+## Phase 1 mounts VenueStage, optional 32-step posterize display pass, broadcast intro
+## fade-up (<= 1.5s), and the touch/gamepad Phase 1 Showcase HUD.
 
 const WORLD_WIDTH: int = 960
 const WORLD_HEIGHT: int = 540
 const WORLD_RESOLUTION: Vector2i = Vector2i(WORLD_WIDTH, WORLD_HEIGHT)
 const INTEGER_SNAP_TOLERANCE: float = 1.12
 const BROADCAST_CAMERA_FOV: float = 55.0
+const MAX_INTRO_FADE_SEC: float = 1.5
+const DEFAULT_INTRO_FADE_SEC: float = 1.2
 
 @onready var _world_viewport: SubViewport = %WorldSubViewport
 @onready var _world_environment: WorldEnvironment = %BootWorldEnvironment
 @onready var _key_light: DirectionalLight3D = %BootKeyLight
 @onready var _fill_light: DirectionalLight3D = %BootFillLight
 @onready var _boot_camera: Camera3D = %BootCamera
+@onready var _venue_stage: VenueStage = %VenueStage
 @onready var _world_display: TextureRect = %WorldDisplay
+@onready var _intro_fade_rect: ColorRect = %IntroFadeRect
 @onready var _boot_badge_panel: PanelContainer = %BootBadgePanel
 @onready var _boot_badge_label: Label = %BootBadgeLabel
 @onready var _perf_debug_hud: PerfDebugHud = %PerfDebugHud
+@onready var _showcase_hud: Phase1ShowcaseHud = %Phase1ShowcaseHud
 
 var _active_palette: VenuePaletteData = null
+var _active_preset_id: StringName = VenuePaletteData.PRESET_DRIVEWAY
+var _active_team_label: String = "Venue Default"
+var _active_team_primary: Color = Color("#1D4ED8")
+var _active_team_accent: Color = Color(-1.0, -1.0, -1.0, 1.0)
+var _posterize_mat: ShaderMaterial = null
+var _posterize_enabled: bool = false
+
+var _intro_fade_remaining_sec: float = 0.0
+var _intro_fade_duration_sec: float = DEFAULT_INTRO_FADE_SEC
 
 
 func _ready() -> void:
 	_configure_world_viewport()
-	_apply_venue_palette(VenuePaletteData.create_preset(VenuePaletteData.PRESET_DRIVEWAY))
 	_bind_world_display()
-	_configure_boot_hud()
+	_setup_posterize_material()
+	_configure_intro_fade_overlay()
+	_connect_signals()
+
+	if _venue_stage != null:
+		_venue_stage.bind_scene_nodes(_world_environment, _key_light, _fill_light, _boot_camera)
+		apply_venue(_active_preset_id, _active_team_primary, _active_team_accent)
+	else:
+		_active_palette = VenuePaletteData.create_preset(VenuePaletteData.PRESET_DRIVEWAY)
+		_configure_boot_hud()
 
 	var root_vp: Viewport = get_viewport()
 	if root_vp != null:
 		root_vp.size_changed.connect(_on_root_viewport_resized)
 	_on_root_viewport_resized()
+
+
+func _exit_tree() -> void:
+	var bus: Node = get_node_or_null("/root/EventBus")
+	if bus != null:
+		var posterize_cb: Callable = Callable(self, "set_posterize_enabled")
+		if bus.has_signal("posterize_toggled") and bus.is_connected("posterize_toggled", posterize_cb):
+			bus.disconnect("posterize_toggled", posterize_cb)
+		var fade_cb: Callable = Callable(self, "play_broadcast_intro_fade")
+		if bus.has_signal("intro_fade_requested") and bus.is_connected("intro_fade_requested", fade_cb):
+			bus.disconnect("intro_fade_requested", fade_cb)
+
+
+func _process(delta: float) -> void:
+	if _intro_fade_remaining_sec <= 0.0:
+		return
+	var dt: float = minf(delta, 0.05)
+	_intro_fade_remaining_sec = maxf(0.0, _intro_fade_remaining_sec - dt)
+	var ratio: float = _intro_fade_remaining_sec / maxf(_intro_fade_duration_sec, 0.01)
+	if _intro_fade_rect != null:
+		_intro_fade_rect.color = Color(0.03, 0.035, 0.045, ratio * ratio)
+		_intro_fade_rect.visible = _intro_fade_remaining_sec > 0.001
+
+
+func apply_venue(
+	preset_id: StringName,
+	team_primary: Color = Color("#1D4ED8"),
+	team_accent: Color = Color(-1.0, -1.0, -1.0, 1.0),
+	venue_seed: int = 1996
+) -> VenueBuildResult:
+	_active_preset_id = preset_id
+	_active_team_primary = team_primary
+	_active_team_accent = team_accent
+
+	assert(_venue_stage != null, "MainShell requires %VenueStage")
+	var build_result: VenueBuildResult = _venue_stage.apply_venue(
+		preset_id,
+		team_primary,
+		team_accent,
+		venue_seed
+	)
+	_active_palette = _venue_stage.get_active_palette()
+	_sync_posterize_colors()
+	_configure_boot_hud()
+	return build_result
+
+
+func set_posterize_enabled(enabled: bool) -> void:
+	_posterize_enabled = enabled
+	if _posterize_mat != null:
+		_posterize_mat.set_shader_parameter("enabled", enabled)
+	if _showcase_hud != null and _venue_stage != null:
+		_showcase_hud.sync_state(
+			_active_preset_id,
+			_venue_stage.get_crowd_system().get_reaction_state(),
+			_posterize_enabled,
+			_venue_stage.is_orbit_enabled()
+		)
+
+
+func is_posterize_enabled() -> bool:
+	return _posterize_enabled
+
+
+func play_broadcast_intro_fade(duration_sec: float = DEFAULT_INTRO_FADE_SEC) -> void:
+	# Broadcast intro fade-up strictly capped at <= 1.5s; zero permanent dark overlays.
+	_intro_fade_duration_sec = clampf(duration_sec, 0.1, MAX_INTRO_FADE_SEC)
+	_intro_fade_remaining_sec = _intro_fade_duration_sec
+	if _intro_fade_rect != null:
+		_intro_fade_rect.color = Color(0.03, 0.035, 0.045, 1.0)
+		_intro_fade_rect.visible = true
+
+
+func is_intro_fade_active() -> bool:
+	return _intro_fade_remaining_sec > 0.001
 
 
 func get_world_viewport() -> SubViewport:
@@ -40,6 +139,14 @@ func get_world_viewport() -> SubViewport:
 
 func get_perf_debug_hud() -> PerfDebugHud:
 	return _perf_debug_hud
+
+
+func get_venue_stage() -> VenueStage:
+	return _venue_stage
+
+
+func get_showcase_hud() -> Phase1ShowcaseHud:
+	return _showcase_hud
 
 
 func get_active_palette() -> VenuePaletteData:
@@ -83,42 +190,55 @@ func _configure_world_viewport() -> void:
 		_boot_camera.fov = BROADCAST_CAMERA_FOV
 
 
-func _apply_venue_palette(palette: VenuePaletteData) -> void:
-	assert(palette != null, "VenuePaletteData must not be null")
-	var validation_errors: PackedStringArray = palette.validate()
-	assert(validation_errors.is_empty(), "Invalid VenuePaletteData: %s" % ", ".join(validation_errors))
-	_active_palette = palette
-
-	if _world_environment != null:
-		var env: Environment = Environment.new()
-		env.background_mode = Environment.BG_COLOR
-		env.background_color = palette.fog_bg_color
-		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-		env.ambient_light_color = palette.ambient_color
-		env.ambient_light_energy = 1.0
-		env.glow_enabled = false
-		env.fog_enabled = true
-		env.fog_light_color = palette.fog_bg_color
-		env.fog_density = 0.008
-		_world_environment.environment = env
-
-	if _key_light != null:
-		_key_light.light_color = palette.key_light_color
-		_key_light.light_energy = palette.key_light_energy
-		_key_light.shadow_enabled = true
-
-	if _fill_light != null:
-		_fill_light.light_color = palette.fill_light_color
-		_fill_light.light_energy = palette.fill_light_energy
-		_fill_light.shadow_enabled = false
-
-
 func _bind_world_display() -> void:
 	assert(_world_display != null, "MainShell requires %WorldDisplay")
 	_world_display.texture = _world_viewport.get_texture()
 	_world_display.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_world_display.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_world_display.stretch_mode = TextureRect.STRETCH_SCALE
+
+
+func _setup_posterize_material() -> void:
+	var shader: Shader = ResourceLoader.load("res://shaders/posterize_display.gdshader") as Shader
+	assert(shader != null, "MainShell failed to load res://shaders/posterize_display.gdshader")
+	_posterize_mat = ShaderMaterial.new()
+	_posterize_mat.shader = shader
+	_posterize_mat.set_shader_parameter("enabled", _posterize_enabled)
+	_posterize_mat.set_shader_parameter("steps_per_channel", 32.0)
+	_world_display.material = _posterize_mat
+
+
+func _sync_posterize_colors() -> void:
+	if _posterize_mat == null or _active_palette == null:
+		return
+	_posterize_mat.set_shader_parameter("team_accent_color", _active_palette.accent_color)
+	_posterize_mat.set_shader_parameter("team_primary_color", _active_team_primary)
+
+
+func _configure_intro_fade_overlay() -> void:
+	if _intro_fade_rect == null:
+		return
+	_intro_fade_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_intro_fade_rect.color = Color(0.03, 0.035, 0.045, 0.0)
+	_intro_fade_rect.visible = false
+
+
+func _connect_signals() -> void:
+	if _showcase_hud != null:
+		_showcase_hud.venue_cycle_requested.connect(_on_showcase_venue_cycled)
+		_showcase_hud.team_cycle_requested.connect(_on_showcase_team_cycled)
+		_showcase_hud.posterize_toggle_requested.connect(_on_showcase_posterize_toggled)
+		_showcase_hud.intro_fade_button_pressed.connect(_on_showcase_intro_fade)
+		_showcase_hud.camera_orbit_toggled.connect(_on_showcase_orbit_toggled)
+
+	var bus: Node = get_node_or_null("/root/EventBus")
+	if bus != null:
+		var posterize_cb: Callable = Callable(self, "set_posterize_enabled")
+		if bus.has_signal("posterize_toggled") and not bus.is_connected("posterize_toggled", posterize_cb):
+			bus.connect("posterize_toggled", posterize_cb)
+		var fade_cb: Callable = Callable(self, "play_broadcast_intro_fade")
+		if bus.has_signal("intro_fade_requested") and not bus.is_connected("intro_fade_requested", fade_cb):
+			bus.connect("intro_fade_requested", fade_cb)
 
 
 func _configure_boot_hud() -> void:
@@ -131,14 +251,64 @@ func _configure_boot_hud() -> void:
 		style.set_corner_radius_all(3)
 		_boot_badge_panel.add_theme_stylebox_override("panel", style)
 
+	var light_count: int = _venue_stage.get_active_light_count() if _venue_stage != null else 2
+	var crowd_count: int = _venue_stage.get_crowd_system().get_active_spectator_count() if _venue_stage != null else 0
 	if _boot_badge_label != null:
 		_boot_badge_label.text = (
-			"OPEN LANE  |  PHASE 0 BOOT SHELL\n"
-			+ "3D: %dx%d NEAREST  |  UI: NATIVE  |  NO BLOOM"
-		) % [WORLD_WIDTH, WORLD_HEIGHT]
+			"OPEN LANE  |  %s  |  %s\n"
+			+ "3D: %dx%d NEAREST  |  LIGHTS: %d/6  |  CROWD: %d"
+		) % [
+			String(_active_preset_id),
+			_active_team_label,
+			WORLD_WIDTH,
+			WORLD_HEIGHT,
+			light_count,
+			crowd_count,
+		]
 
 	if _perf_debug_hud != null:
 		_perf_debug_hud.configure(_world_viewport, _active_palette)
+
+	if _showcase_hud != null:
+		_showcase_hud.set_accent_color(_active_palette.accent_color)
+		if _venue_stage != null:
+			_showcase_hud.sync_state(
+				_active_preset_id,
+				_venue_stage.get_crowd_system().get_reaction_state(),
+				_posterize_enabled,
+				_venue_stage.is_orbit_enabled()
+			)
+
+
+func _on_showcase_venue_cycled(preset_id: StringName) -> void:
+	apply_venue(preset_id, _active_team_primary, _active_team_accent)
+
+
+func _on_showcase_team_cycled(
+	team_label: String,
+	primary: Color,
+	accent: Color,
+	use_venue_default: bool
+) -> void:
+	_active_team_label = team_label
+	var resolved_accent: Color = Color(-1.0, -1.0, -1.0, 1.0) if use_venue_default else accent
+	apply_venue(_active_preset_id, primary, resolved_accent)
+
+
+func _on_showcase_posterize_toggled(enabled: bool) -> void:
+	set_posterize_enabled(enabled)
+	var bus: Node = get_node_or_null("/root/EventBus")
+	if bus != null and bus.has_signal("posterize_toggled"):
+		bus.emit_signal("posterize_toggled", enabled)
+
+
+func _on_showcase_intro_fade() -> void:
+	play_broadcast_intro_fade(DEFAULT_INTRO_FADE_SEC)
+
+
+func _on_showcase_orbit_toggled(enabled: bool) -> void:
+	if _venue_stage != null:
+		_venue_stage.set_orbit_enabled(enabled)
 
 
 func _on_root_viewport_resized() -> void:
