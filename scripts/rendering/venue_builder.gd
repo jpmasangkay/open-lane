@@ -29,15 +29,43 @@ const LINE_Y_OFFSET_M: float = 0.005
 const MAX_CROWD_SEATS: int = 440
 
 
+static func get_default_primary_color(preset_id: StringName) -> Color:
+	match preset_id:
+		VenuePaletteData.PRESET_DRIVEWAY:
+			return Color("#5c564f")
+		VenuePaletteData.PRESET_PARK:
+			return Color("#495950")
+		VenuePaletteData.PRESET_SCHOOL_GYM:
+			return Color("#6e3b34")
+		VenuePaletteData.PRESET_COLLEGE_ARENA:
+			return Color("#3a404d")
+		VenuePaletteData.PRESET_PRO_ARENA:
+			return Color("#252832")
+	return Color("#3a404d")
+
+
+static func _ground_structural_primary(team_primary: Color) -> Color:
+	# Keeps vivid team primaries rich and architectural on large arena aprons/walls without neon clip.
+	return team_primary.lerp(Color("#1f232c"), 0.18)
+
+
+static func _display_lit_color(color: Color) -> Color:
+	# Alpha = 0.0 tags HeroPropsZone scoreboard/clock display blocks for flat self-lit readability (no bloom).
+	return Color(color.r, color.g, color.b, 0.0)
+
+
 static func build_venue(
 	preset_id: StringName,
-	team_primary: Color,
-	team_accent: Color,
+	team_primary: Color = Color(-1.0, -1.0, -1.0, 1.0),
+	team_accent: Color = Color(-1.0, -1.0, -1.0, 1.0),
 	venue_seed: int = 1996
 ) -> VenueBuildResult:
 	assert(VenuePaletteData.VALID_PRESETS.has(preset_id), "Unknown venue preset: %s" % String(preset_id))
 
-	var palette: VenuePaletteData = VenuePaletteData.create_preset(preset_id).with_team_accent(team_accent)
+	var base_palette: VenuePaletteData = VenuePaletteData.create_preset(preset_id)
+	var resolved_primary: Color = get_default_primary_color(preset_id) if team_primary.r < 0.0 else _ground_structural_primary(team_primary)
+	var resolved_accent: Color = base_palette.accent_color if team_accent.r < 0.0 else team_accent
+	var palette: VenuePaletteData = base_palette.with_team_accent(resolved_accent)
 	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
 	rng.seed = venue_seed
 
@@ -66,10 +94,10 @@ static func build_venue(
 	result.fixture_flicker_enabled = result.uses_chain_net
 
 	# 1) Court surface, apron, paint, lines, scuff wear, and perimeter AO
-	_build_court_zone(court_mb, accent_mb, preset_id, team_primary, team_accent, rng)
+	_build_court_zone(court_mb, accent_mb, preset_id, resolved_primary, resolved_accent, rng)
 
 	# 2) Multi-part Hoop Assembly (stanchion, padded base, arm, brackets, backboard, 3.05m rim, chain/nylon net)
-	result.rim_top_y = _build_hoop_assembly(hero_mb, accent_mb, net_mb, preset_id, team_primary, rng)
+	result.rim_top_y = _build_hoop_assembly(hero_mb, accent_mb, net_mb, preset_id, resolved_primary, rng)
 
 	# 3) Venue-specific architecture, framing, multi-part props, fixture lights, and crowd seats
 	match preset_id:
@@ -78,11 +106,11 @@ static func build_venue(
 		VenuePaletteData.PRESET_PARK:
 			_build_park_environment(framing_mb, hero_mb, accent_mb, result, palette, rng)
 		VenuePaletteData.PRESET_SCHOOL_GYM:
-			_build_school_gym_environment(framing_mb, hero_mb, accent_mb, result, palette, team_primary, rng)
+			_build_school_gym_environment(framing_mb, hero_mb, accent_mb, result, palette, resolved_primary, rng)
 		VenuePaletteData.PRESET_COLLEGE_ARENA:
-			_build_college_arena_environment(framing_mb, hero_mb, accent_mb, result, palette, team_primary, rng)
+			_build_college_arena_environment(framing_mb, hero_mb, accent_mb, result, palette, resolved_primary, rng)
 		VenuePaletteData.PRESET_PRO_ARENA:
-			_build_pro_arena_environment(framing_mb, hero_mb, accent_mb, result, palette, team_primary, rng)
+			_build_pro_arena_environment(framing_mb, hero_mb, accent_mb, result, palette, resolved_primary, rng)
 
 	assert(
 		result.fixture_positions.size() <= VenuePaletteData.MAX_FIXTURE_LIGHTS,
@@ -176,37 +204,37 @@ static func _build_court_zone(
 		0.05
 	)
 
-	# Playing floor (exact 15.0m x 14.0m) with baked perimeter & stanchion AO
-	var floor_color: Color = Color("#ddd0b8")
+	# Playing floor (exact 15.0m x 14.0m) tuned to ~0.70-0.84 lit luminance so painted white lines pop cleanly
+	var floor_color: Color = Color("#c89f63")
 	var cols: int = 10
 	var rows: int = 10
-	var plank_jitter: float = 0.05
+	var plank_jitter: float = 0.055
 	match preset_id:
 		VenuePaletteData.PRESET_DRIVEWAY:
-			floor_color = Color("#c8c0b3") # Sun-baked Dayton concrete
+			floor_color = Color("#c2b7a6") # Warm weathered Dayton concrete slabs
 			cols = 6
 			rows = 6
-			plank_jitter = 0.07
+			plank_jitter = 0.065
 		VenuePaletteData.PRESET_PARK:
-			floor_color = Color("#89918c") # Weathered bright asphalt (still brightest in park)
+			floor_color = Color("#919a95") # Sun-weathered bright asphalt
 			cols = 8
 			rows = 8
-			plank_jitter = 0.08
+			plank_jitter = 0.075
 		VenuePaletteData.PRESET_SCHOOL_GYM:
-			floor_color = Color("#dfb574") # Varnished narrow wood planks
+			floor_color = Color("#d2a45e") # Varnished narrow oak planks
 			cols = 18
 			rows = 6
-			plank_jitter = 0.09
+			plank_jitter = 0.095
 		VenuePaletteData.PRESET_COLLEGE_ARENA:
-			floor_color = Color("#e8c88d") # Polished college maple
+			floor_color = Color("#d6ad6d") # Polished college maple
 			cols = 14
 			rows = 6
-			plank_jitter = 0.05
+			plank_jitter = 0.065
 		VenuePaletteData.PRESET_PRO_ARENA:
-			floor_color = Color("#ebd099") # Bright championship parquet hardwood
+			floor_color = Color("#dbb678") # Bright championship parquet hardwood
 			cols = 14
 			rows = 8
-			plank_jitter = 0.045
+			plank_jitter = 0.055
 
 	_add_ao_floor_grid(
 		court_mb,
@@ -223,16 +251,16 @@ static func _build_court_zone(
 
 	# Key / paint fill & team accent apron blocks
 	if preset_id == VenuePaletteData.PRESET_DRIVEWAY:
-		# Subtle concrete slab expansion joints + Darryl's Salem Ave oil stain near right wing
+		# Subtle concrete slab expansion joints + gentle weathered oil stain near right wing
 		for sx: float in [-2.5, 2.5]:
-			court_mb.add_floor_strip(Vector2(sx, BASELINE_Z), Vector2(sx, HALFCOURT_Z), 0.035, 0.002, Color("#6e675d"), rng, 0.15, 6)
+			court_mb.add_floor_strip(Vector2(sx, BASELINE_Z), Vector2(sx, HALFCOURT_Z), 0.030, 0.002, Color("#8e8579"), rng, 0.12, 6)
 		for sz: float in [-3.5, 0.0, 3.5]:
-			court_mb.add_floor_strip(Vector2(-COURT_HALF_W, sz), Vector2(COURT_HALF_W, sz), 0.035, 0.002, Color("#6e675d"), rng, 0.15, 6)
-		# Oil stain polygon patch on right wing (Narrative Bible Prelude detail)
-		court_mb.add_cylinder(Vector3(4.1, 0.001, -0.6), 0.85, 0.85, 0.002, 7, Color("#49443e"), 0.9)
-		# Diagonal concrete crack strips
-		court_mb.add_floor_strip(Vector2(-4.2, -2.1), Vector2(-2.7, -0.8), 0.028, 0.002, Color("#57524b"), rng, 0.1, 3)
-		court_mb.add_floor_strip(Vector2(-2.7, -0.8), Vector2(-1.9, 0.4), 0.022, 0.002, Color("#57524b"), rng, 0.1, 3)
+			court_mb.add_floor_strip(Vector2(-COURT_HALF_W, sz), Vector2(COURT_HALF_W, sz), 0.030, 0.002, Color("#8e8579"), rng, 0.12, 6)
+		# Subtle weathered oil stain patch on right wing (lower contrast, not a black hole)
+		court_mb.add_cylinder(Vector3(4.1, 0.001, -0.6), 0.72, 0.72, 0.002, 7, Color("#837b71"), 0.94)
+		# Subtle diagonal concrete hairline cracks
+		court_mb.add_floor_strip(Vector2(-4.2, -2.1), Vector2(-2.7, -0.8), 0.022, 0.002, Color("#898075"), rng, 0.1, 3)
+		court_mb.add_floor_strip(Vector2(-2.7, -0.8), Vector2(-1.9, 0.4), 0.018, 0.002, Color("#898075"), rng, 0.1, 3)
 	else:
 		# Painted Key (4.90m x 5.80m) tinted by team accent slot [4] (+Y CW winding)
 		var paint_ao: float = 0.86 if preset_id == VenuePaletteData.PRESET_PARK else 0.94
@@ -291,8 +319,8 @@ static func _build_court_zone(
 			)
 
 	# Regulation Court Lines (15m x 14m, 6.75m 3pt arc, key, FT circle, restricted arc, check-ball)
-	var line_color: Color = Color("#f5f2e8") if preset_id == VenuePaletteData.PRESET_DRIVEWAY else Color("#f8fafc")
-	var line_w: float = LINE_WIDTH_M * (1.15 if preset_id == VenuePaletteData.PRESET_DRIVEWAY else 1.0)
+	var line_color: Color = Color("#ffffff")
+	var line_w: float = LINE_WIDTH_M * (1.20 if preset_id == VenuePaletteData.PRESET_DRIVEWAY else 1.05)
 
 	# Outer boundaries: baseline, half-court line, left/right sidelines
 	court_mb.add_floor_strip(Vector2(-COURT_HALF_W, BASELINE_Z), Vector2(COURT_HALF_W, BASELINE_Z), line_w, LINE_Y_OFFSET_M, line_color, rng, line_wear, 8)
@@ -392,10 +420,14 @@ static func _build_hoop_assembly(
 		preset_id == VenuePaletteData.PRESET_DRIVEWAY
 		or preset_id == VenuePaletteData.PRESET_PARK
 	)
-	var steel_color: Color = Color("#3d424b") if is_outdoor else Color("#282c34")
-	var rim_orange: Color = Color("#e8531e")
-	var board_face_color: Color = Color("#e9edf2") if is_outdoor else Color("#dce6f2")
-	var board_frame_color: Color = Color("#343a44") if is_outdoor else team_primary.lerp(Color("#1e2430"), 0.35)
+	var is_glass_arena: bool = (
+		preset_id == VenuePaletteData.PRESET_COLLEGE_ARENA
+		or preset_id == VenuePaletteData.PRESET_PRO_ARENA
+	)
+	var steel_color: Color = Color("#4d5560") if is_outdoor else Color("#353b46")
+	var rim_orange: Color = Color("#e85d22")
+	var board_face_color: Color = Color("#f4f6f9") if not is_glass_arena else Color("#d2e3f5")
+	var board_frame_color: Color = Color("#363d48") if is_outdoor else Color("#d8e0ea")
 
 	# 1) Stanchion / Padded Base + Extension Arm + Support Brackets
 	if is_outdoor:
@@ -433,10 +465,11 @@ static func _build_hoop_assembly(
 		hero_mb.add_strut(Vector3(-0.36, 3.22, BACKBOARD_Z - 0.42), Vector3(-0.46, 3.16, BACKBOARD_Z - 0.07), 0.065, steel_color)
 		hero_mb.add_strut(Vector3(0.36, 3.22, BACKBOARD_Z - 0.42), Vector3(0.46, 3.16, BACKBOARD_Z - 0.07), 0.065, steel_color)
 		# Mounted 12s shot-clock unit atop backboard on College & Pro arenas
-		if preset_id == VenuePaletteData.PRESET_COLLEGE_ARENA or preset_id == VenuePaletteData.PRESET_PRO_ARENA:
+		if is_glass_arena:
 			hero_mb.add_strut(Vector3(0.0, 3.96, BACKBOARD_Z - 0.06), Vector3(0.0, 4.22, BACKBOARD_Z - 0.06), 0.07, steel_color)
-			hero_mb.add_box(Vector3(0.0, 4.44, BACKBOARD_Z - 0.04), Vector3(0.72, 0.46, 0.34), Color("#1b1d24"), Vector3.ZERO, 0.85)
-			accent_mb.add_box(Vector3(0.0, 4.44, BACKBOARD_Z + 0.135), Vector3(0.56, 0.30, 0.03), MeshBuilder.accent_masked(1.0))
+			hero_mb.add_box(Vector3(0.0, 4.44, BACKBOARD_Z - 0.04), Vector3(0.74, 0.48, 0.34), Color("#1e222b"), Vector3.ZERO, 0.85)
+			# Crisp glowing-look digital shot clock face (no bloom)
+			hero_mb.add_box(Vector3(0.0, 4.44, BACKBOARD_Z + 0.14), Vector3(0.56, 0.30, 0.03), _display_lit_color(Color("#ff5238")))
 
 	# 2) Backboard (1.83m wide x 1.07m tall, bottom at 2.90m, top at 3.97m) + Shooter's Square
 	var board_center_y: float = 3.435
@@ -456,16 +489,16 @@ static func _build_hoop_assembly(
 	if not is_outdoor:
 		accent_mb.add_box(Vector3(0.0, board_center_y - board_h * 0.5 - 0.02, BACKBOARD_Z - 0.03), Vector3(board_w + 0.04, 0.075, 0.10), MeshBuilder.accent_masked(0.95))
 
-	# Shooter's square (0.61m wide x 0.46m tall directly above rim)
+	# Shooter's square (0.61m wide x 0.46m tall directly above rim — high contrast orange/red!)
 	var sq_w: float = 0.61
 	var sq_h: float = 0.46
 	var sq_cy: float = RIM_TOP_HEIGHT_M + 0.23
-	var sq_bar: float = 0.036
-	var sq_color: Color = rim_orange if is_outdoor else Color("#f8fafc")
-	hero_mb.add_box(Vector3(0.0, sq_cy + sq_h * 0.5, trim_z + 0.004), Vector3(sq_w, sq_bar, 0.014), sq_color)
-	hero_mb.add_box(Vector3(0.0, sq_cy - sq_h * 0.5, trim_z + 0.004), Vector3(sq_w, sq_bar, 0.014), sq_color)
-	hero_mb.add_box(Vector3(-sq_w * 0.5, sq_cy, trim_z + 0.004), Vector3(sq_bar, sq_h, 0.014), sq_color)
-	hero_mb.add_box(Vector3(sq_w * 0.5, sq_cy, trim_z + 0.004), Vector3(sq_bar, sq_h, 0.014), sq_color)
+	var sq_bar: float = 0.042
+	var sq_color: Color = rim_orange if not is_glass_arena else Color("#ef4444")
+	hero_mb.add_box(Vector3(0.0, sq_cy + sq_h * 0.5, trim_z + 0.008), Vector3(sq_w, sq_bar, 0.018), sq_color)
+	hero_mb.add_box(Vector3(0.0, sq_cy - sq_h * 0.5, trim_z + 0.008), Vector3(sq_w, sq_bar, 0.018), sq_color)
+	hero_mb.add_box(Vector3(-sq_w * 0.5, sq_cy, trim_z + 0.008), Vector3(sq_bar, sq_h, 0.018), sq_color)
+	hero_mb.add_box(Vector3(sq_w * 0.5, sq_cy, trim_z + 0.008), Vector3(sq_bar, sq_h, 0.018), sq_color)
 
 	# 3) Rim Bracket + Exact 3.05m Rim Ring
 	hero_mb.add_box(Vector3(0.0, RIM_TOP_HEIGHT_M - 0.04, BACKBOARD_Z + 0.075), Vector3(0.16, 0.13, 0.16), rim_orange, Vector3.ZERO, 0.85)
@@ -544,26 +577,34 @@ static func _build_driveway_environment(
 	framing_mb.add_box(Vector3(0.0, 4.65, wall_z + 0.78), Vector3(14.8, 0.14, 0.10), trim_color)
 	hero_mb.add_box(Vector3(-6.75, 2.32, wall_z + 0.08), Vector3(0.12, 4.50, 0.12), Color("#8c929a"), Vector3.ZERO, 0.65)
 
-	# Multi-part Paneled Double Garage Door (frame, 4 horizontal rail tiers, 4x4 inset panels, handle)
+	# Multi-part Paneled Double Garage Door (light cream door, recessed panels, 4 top windows, trim & handle)
 	var door_w: float = 5.4
 	var door_h: float = 2.65
-	hero_mb.add_box(Vector3(0.0, door_h * 0.5 + 0.04, wall_z + 0.04), Vector3(door_w + 0.24, door_h + 0.16, 0.14), trim_color, Vector3.ZERO, 0.75)
-	hero_mb.add_box(Vector3(0.0, door_h * 0.5 + 0.02, wall_z + 0.09), Vector3(door_w, door_h, 0.08), door_color, Vector3.ZERO, 0.78)
+	var door_cream: Color = Color("#e8e1d3")
+	var panel_cream: Color = Color("#d7cebd")
+	var window_glass: Color = Color("#7da2bc")
+	hero_mb.add_box(Vector3(0.0, door_h * 0.5 + 0.04, wall_z + 0.04), Vector3(door_w + 0.26, door_h + 0.16, 0.14), Color("#f2ece0"), Vector3.ZERO, 0.80)
+	hero_mb.add_box(Vector3(0.0, door_h * 0.5 + 0.02, wall_z + 0.09), Vector3(door_w, door_h, 0.08), door_cream, Vector3.ZERO, 0.82)
 	for row: int in range(4):
 		var py: float = 0.42 + float(row) * 0.62
 		for col: int in range(4):
 			var px: float = -1.95 + float(col) * 1.30
-			var panel_tint: Color = MeshBuilder.tint_ao(Color("#c6beb0"), 1.0 - rng.randf_range(0.0, 0.06))
-			hero_mb.add_box(Vector3(px, py, wall_z + 0.145), Vector3(1.06, 0.42, 0.03), panel_tint)
+			if row == 3:
+				# Top row glass garage window panes with white trim
+				hero_mb.add_box(Vector3(px, py, wall_z + 0.145), Vector3(1.06, 0.40, 0.03), window_glass)
+				hero_mb.add_box(Vector3(px, py, wall_z + 0.165), Vector3(0.05, 0.40, 0.02), Color("#f2ece0"))
+			else:
+				var panel_tint: Color = MeshBuilder.tint_ao(panel_cream, 1.0 - rng.randf_range(0.0, 0.05))
+				hero_mb.add_box(Vector3(px, py, wall_z + 0.145), Vector3(1.06, 0.42, 0.03), panel_tint)
 	# Garage door handle & lock plate
-	hero_mb.add_box(Vector3(0.0, 0.92, wall_z + 0.18), Vector3(0.26, 0.07, 0.06), Color("#2c3038"))
+	hero_mb.add_box(Vector3(0.0, 0.92, wall_z + 0.18), Vector3(0.28, 0.07, 0.06), Color("#464d57"))
 
-	# Porch / Garage Gooseneck Lamp Housing (flickering fixture light)
+	# Porch / Garage Gooseneck Lamp Housing (warm self-lit bulb + flickering fixture light)
 	var lamp_pos: Vector3 = Vector3(3.65, 3.15, wall_z + 0.48)
-	hero_mb.add_box(Vector3(3.65, 3.22, wall_z + 0.08), Vector3(0.22, 0.28, 0.10), Color("#2c3038"))
-	hero_mb.add_strut(Vector3(3.65, 3.28, wall_z + 0.10), Vector3(3.65, 3.30, wall_z + 0.46), 0.05, Color("#2c3038"))
-	hero_mb.add_cylinder(Vector3(3.65, 3.20, wall_z + 0.46), 0.24, 0.08, 0.16, 8, Color("#3a404a"))
-	accent_mb.add_box(lamp_pos + Vector3(0.0, -0.04, 0.0), Vector3(0.14, 0.14, 0.14), MeshBuilder.accent_masked(1.0))
+	hero_mb.add_box(Vector3(3.65, 3.22, wall_z + 0.08), Vector3(0.22, 0.28, 0.10), Color("#383f4a"))
+	hero_mb.add_strut(Vector3(3.65, 3.28, wall_z + 0.10), Vector3(3.65, 3.30, wall_z + 0.46), 0.05, Color("#383f4a"))
+	hero_mb.add_cylinder(Vector3(3.65, 3.20, wall_z + 0.46), 0.24, 0.08, 0.16, 8, Color("#49525e"))
+	hero_mb.add_box(lamp_pos + Vector3(0.0, -0.05, 0.0), Vector3(0.14, 0.14, 0.14), _display_lit_color(Color("#ffe2a8")))
 
 	# Wooden Yard Fence along left (X = -9.7m) and right (X = +9.7m) driveway edges
 	for side: int in [-1, 1]:
@@ -594,7 +635,7 @@ static func _build_driveway_environment(
 	_add_folding_chair(hero_mb, accent_mb, chair_pos, 1.28 + rng.randf_range(-0.12, 0.12))
 
 	# 1 subtle flickering porch fixture light (total lights = 2 dir + 1 fixture = 3 <= 6)
-	_append_fixture_light(result, lamp_pos + Vector3(0.0, -0.15, 0.35), palette.key_light_color, 1.4, 16.0)
+	_append_fixture_light(result, lamp_pos + Vector3(0.0, -0.15, 0.35), palette.key_light_color, 0.55, 13.0)
 
 
 static func _build_park_environment(
@@ -635,13 +676,13 @@ static func _build_park_environment(
 	for side: int in [-1, 1]:
 		var px: float = float(side) * 9.55
 		var pz: float = -4.6
-		hero_mb.add_cylinder(Vector3(px, 0.30, pz), 0.32, 0.26, 0.60, 6, Color("#7d807c"), 0.62)
-		hero_mb.add_cylinder(Vector3(px, 3.60, pz), 0.12, 0.08, 6.20, 6, Color("#49525a"), 0.72)
-		hero_mb.add_box(Vector3(px - float(side) * 0.45, 6.65, pz), Vector3(1.15, 0.12, 0.14), Color("#49525a"))
-		hero_mb.add_box(Vector3(px - float(side) * 0.82, 6.50, pz - 0.26), Vector3(0.42, 0.18, 0.28), Color("#2d3238"))
-		hero_mb.add_box(Vector3(px - float(side) * 0.82, 6.50, pz + 0.26), Vector3(0.42, 0.18, 0.28), Color("#2d3238"))
-		accent_mb.add_box(Vector3(px - float(side) * 0.82, 6.39, pz), Vector3(0.32, 0.05, 0.72), MeshBuilder.accent_masked(1.0))
-		_append_fixture_light(result, Vector3(px - float(side) * 1.15, 6.1, pz), palette.key_light_color, 1.5, 22.0)
+		hero_mb.add_cylinder(Vector3(px, 0.30, pz), 0.32, 0.26, 0.60, 6, Color("#969b96"), 0.65)
+		hero_mb.add_cylinder(Vector3(px, 3.60, pz), 0.12, 0.08, 6.20, 6, Color("#5f6b75"), 0.75)
+		hero_mb.add_box(Vector3(px - float(side) * 0.45, 6.65, pz), Vector3(1.15, 0.12, 0.14), Color("#5f6b75"))
+		hero_mb.add_box(Vector3(px - float(side) * 0.82, 6.50, pz - 0.26), Vector3(0.42, 0.18, 0.28), Color("#3c434d"))
+		hero_mb.add_box(Vector3(px - float(side) * 0.82, 6.50, pz + 0.26), Vector3(0.42, 0.18, 0.28), Color("#3c434d"))
+		hero_mb.add_box(Vector3(px - float(side) * 0.82, 6.39, pz), Vector3(0.32, 0.05, 0.72), _display_lit_color(Color("#fff2cc")))
+		_append_fixture_light(result, Vector3(px - float(side) * 1.15, 6.1, pz), palette.key_light_color, 0.60, 18.0)
 
 	# Sideline Park Crowd Seats (~28 spectators around benches and fence)
 	for side: int in [-1, 1]:
@@ -724,14 +765,19 @@ static func _build_school_gym_environment(
 		accent_mb.add_box(Vector3(bx, 6.25, back_z + 0.22), Vector3(1.32, 2.40, 0.06), MeshBuilder.accent_masked(0.95), Vector3(0.0, byaw, 0.0), 0.80)
 		hero_mb.add_box(Vector3(bx, 6.25, back_z + 0.26), Vector3(0.84, 0.44, 0.04), team_primary, Vector3(0.0, byaw, 0.0))
 
-	# Wall-Mounted Multi-Part Gym Scoreboard centered high on baseline wall
+	# Wall-Mounted Multi-Part Gym Scoreboard centered high on baseline wall (crisp bezel + glowing-look panels)
 	var sb_pos: Vector3 = Vector3(0.0, 6.15, back_z + 0.26)
-	hero_mb.add_box(sb_pos, Vector3(4.20, 1.85, 0.34), Color("#1e222a"), Vector3.ZERO, 0.82)
-	accent_mb.add_box(sb_pos + Vector3(0.0, 0.82, 0.18), Vector3(4.06, 0.16, 0.06), MeshBuilder.accent_masked(1.0))
-	accent_mb.add_box(sb_pos + Vector3(0.0, -0.82, 0.18), Vector3(4.06, 0.16, 0.06), MeshBuilder.accent_masked(1.0))
-	hero_mb.add_box(sb_pos + Vector3(-1.30, -0.06, 0.18), Vector3(1.05, 0.85, 0.05), Color("#111318"))
-	hero_mb.add_box(sb_pos + Vector3(1.30, -0.06, 0.18), Vector3(1.05, 0.85, 0.05), Color("#111318"))
-	hero_mb.add_box(sb_pos + Vector3(0.0, 0.18, 0.18), Vector3(1.15, 0.56, 0.05), Color("#111318"))
+	hero_mb.add_box(sb_pos, Vector3(4.30, 1.90, 0.34), Color("#232833"), Vector3.ZERO, 0.84)
+	accent_mb.add_box(sb_pos + Vector3(0.0, 0.85, 0.18), Vector3(4.14, 0.16, 0.06), MeshBuilder.accent_masked(1.0))
+	accent_mb.add_box(sb_pos + Vector3(0.0, -0.85, 0.18), Vector3(4.14, 0.16, 0.06), MeshBuilder.accent_masked(1.0))
+	# Recessed display frames + bright flat-lit amber/red/green score & clock panels (no bloom)
+	hero_mb.add_box(sb_pos + Vector3(-1.32, -0.05, 0.18), Vector3(1.10, 0.88, 0.05), Color("#13161d"))
+	hero_mb.add_box(sb_pos + Vector3(-1.32, -0.05, 0.215), Vector3(0.84, 0.56, 0.03), _display_lit_color(Color("#ff5940")))
+	hero_mb.add_box(sb_pos + Vector3(1.32, -0.05, 0.18), Vector3(1.10, 0.88, 0.05), Color("#13161d"))
+	hero_mb.add_box(sb_pos + Vector3(1.32, -0.05, 0.215), Vector3(0.84, 0.56, 0.03), _display_lit_color(Color("#ff5940")))
+	hero_mb.add_box(sb_pos + Vector3(0.0, 0.24, 0.18), Vector3(1.22, 0.62, 0.05), Color("#13161d"))
+	hero_mb.add_box(sb_pos + Vector3(0.0, 0.24, 0.215), Vector3(0.98, 0.38, 0.03), _display_lit_color(Color("#ffc83d")))
+	hero_mb.add_box(sb_pos + Vector3(0.0, -0.36, 0.20), Vector3(0.56, 0.24, 0.03), _display_lit_color(Color("#4ade80")))
 
 	# Overhead Gym Roof Beams + 4 Caged Fixture Lights (NO flicker)
 	for bz: float in [-6.5, -1.5, 3.5]:
@@ -744,8 +790,8 @@ static func _build_school_gym_environment(
 	]
 	for fp: Vector3 in fixture_coords:
 		hero_mb.add_box(fp + Vector3(0.0, 0.22, 0.0), Vector3(0.76, 0.22, 0.76), Color("#464d56"))
-		accent_mb.add_box(fp, Vector3(0.56, 0.08, 0.56), MeshBuilder.accent_masked(1.0))
-		_append_fixture_light(result, fp + Vector3(0.0, -0.45, 0.0), palette.key_light_color, 1.05, 20.0)
+		hero_mb.add_box(fp, Vector3(0.56, 0.08, 0.56), _display_lit_color(Color("#fff3d1")))
+		_append_fixture_light(result, fp + Vector3(0.0, -0.45, 0.0), palette.key_light_color, 0.48, 18.0)
 
 
 static func _build_college_arena_environment(
@@ -779,15 +825,20 @@ static func _build_college_arena_environment(
 	framing_mb.add_box(Vector3(-8.5, truss_y, -0.75), Vector3(0.45, 0.45, 14.0), truss_steel)
 	framing_mb.add_box(Vector3(8.5, truss_y, -0.75), Vector3(0.45, 0.45, 14.0), truss_steel)
 
-	var sb_center: Vector3 = Vector3(0.0, 8.65, -0.75)
+	var sb_center: Vector3 = Vector3(0.0, 7.65, -0.75)
 	hero_mb.add_box(sb_center, Vector3(3.80, 2.20, 3.80), Color("#1d2029"), Vector3.ZERO, 0.78)
 	accent_mb.add_box(sb_center + Vector3(0.0, 1.18, 0.0), Vector3(4.00, 0.24, 4.00), MeshBuilder.accent_masked(1.0))
 	accent_mb.add_box(sb_center + Vector3(0.0, -1.18, 0.0), Vector3(4.00, 0.24, 4.00), MeshBuilder.accent_masked(1.0))
-	# Recessed display faces & hoist struts
-	hero_mb.add_box(sb_center + Vector3(0.0, 0.0, 1.94), Vector3(3.20, 1.55, 0.08), Color("#12151c"))
-	hero_mb.add_box(sb_center + Vector3(0.0, 0.0, -1.94), Vector3(3.20, 1.55, 0.08), Color("#12151c"))
-	hero_mb.add_box(sb_center + Vector3(1.94, 0.0, 0.0), Vector3(0.08, 1.55, 3.20), Color("#12151c"))
-	hero_mb.add_box(sb_center + Vector3(-1.94, 0.0, 0.0), Vector3(0.08, 1.55, 3.20), Color("#12151c"))
+	# Recessed display faces with flat-lit score/clock panels + hoist struts
+	hero_mb.add_box(sb_center + Vector3(0.0, 0.0, 1.94), Vector3(3.26, 1.58, 0.08), Color("#13161e"))
+	hero_mb.add_box(sb_center + Vector3(-0.92, 0.0, 2.00), Vector3(1.08, 0.88, 0.04), _display_lit_color(Color("#ff5b42")))
+	hero_mb.add_box(sb_center + Vector3(0.92, 0.0, 2.00), Vector3(1.08, 0.88, 0.04), _display_lit_color(Color("#ff5b42")))
+	hero_mb.add_box(sb_center + Vector3(0.0, 0.36, 2.00), Vector3(0.76, 0.44, 0.04), _display_lit_color(Color("#ffd147")))
+	hero_mb.add_box(sb_center + Vector3(0.0, 0.0, -1.94), Vector3(3.26, 1.58, 0.08), Color("#13161e"))
+	hero_mb.add_box(sb_center + Vector3(1.94, 0.0, 0.0), Vector3(0.08, 1.58, 3.26), Color("#13161e"))
+	hero_mb.add_box(sb_center + Vector3(2.00, 0.0, 0.0), Vector3(0.04, 0.82, 2.20), _display_lit_color(Color("#ffd147")))
+	hero_mb.add_box(sb_center + Vector3(-1.94, 0.0, 0.0), Vector3(0.08, 1.58, 3.26), Color("#13161e"))
+	hero_mb.add_box(sb_center + Vector3(-2.00, 0.0, 0.0), Vector3(0.04, 0.82, 2.20), _display_lit_color(Color("#ffd147")))
 	for cx: float in [-1.5, 1.5]:
 		for cz: float in [-1.5, 1.5]:
 			hero_mb.add_strut(sb_center + Vector3(cx, 1.25, cz), Vector3(cx * 1.4, truss_y, -0.75 + cz * 1.4), 0.09, truss_steel)
@@ -807,7 +858,7 @@ static func _build_college_arena_environment(
 	]
 	for fp: Vector3 in fixture_coords:
 		hero_mb.add_box(fp + Vector3(0.0, 0.28, 0.0), Vector3(0.90, 0.26, 0.90), truss_steel)
-		_append_fixture_light(result, fp, palette.key_light_color, 1.15, 24.0)
+		_append_fixture_light(result, fp, palette.key_light_color, 0.52, 22.0)
 
 
 static func _build_pro_arena_environment(
@@ -846,18 +897,24 @@ static func _build_pro_arena_environment(
 	framing_mb.add_box(Vector3(-10.5, truss_y, -0.65), Vector3(0.55, 0.55, 16.0), steel_rafter)
 	framing_mb.add_box(Vector3(10.5, truss_y, -0.65), Vector3(0.55, 0.55, 16.0), steel_rafter)
 
-	var jt_c: Vector3 = Vector3(0.0, 9.55, -0.65)
+	var jt_c: Vector3 = Vector3(0.0, 8.15, -0.65)
 	hero_mb.add_box(jt_c, Vector3(4.90, 2.75, 4.90), Color("#181a22"), Vector3.ZERO, 0.78)
 	# Upper & lower glowing accent LED rings
 	accent_mb.add_box(jt_c + Vector3(0.0, 1.54, 0.0), Vector3(5.35, 0.34, 5.35), MeshBuilder.accent_masked(1.0))
 	accent_mb.add_box(jt_c + Vector3(0.0, -1.54, 0.0), Vector3(5.20, 0.30, 5.20), MeshBuilder.accent_masked(1.0))
 	# Underbelly stat collar
 	hero_mb.add_cylinder(jt_c + Vector3(0.0, -1.90, 0.0), 1.95, 2.15, 0.42, 12, Color("#242833"))
-	# 4 main beveled screen faces + 4 corner pods
-	hero_mb.add_box(jt_c + Vector3(0.0, 0.0, 2.52), Vector3(4.15, 2.05, 0.12), Color("#0f1219"))
-	hero_mb.add_box(jt_c + Vector3(0.0, 0.0, -2.52), Vector3(4.15, 2.05, 0.12), Color("#0f1219"))
-	hero_mb.add_box(jt_c + Vector3(2.52, 0.0, 0.0), Vector3(0.12, 2.05, 4.15), Color("#0f1219"))
-	hero_mb.add_box(jt_c + Vector3(-2.52, 0.0, 0.0), Vector3(0.12, 2.05, 4.15), Color("#0f1219"))
+	# 4 main beveled HD screen faces with bright flat-lit scoreboard graphic blocks + 4 corner pods
+	hero_mb.add_box(jt_c + Vector3(0.0, 0.0, 2.52), Vector3(4.20, 2.08, 0.12), Color("#121620"))
+	hero_mb.add_box(jt_c + Vector3(-1.18, 0.12, 2.60), Vector3(1.32, 1.05, 0.05), _display_lit_color(Color("#38bdf8")))
+	hero_mb.add_box(jt_c + Vector3(1.18, 0.12, 2.60), Vector3(1.32, 1.05, 0.05), _display_lit_color(Color("#ff5b42")))
+	hero_mb.add_box(jt_c + Vector3(0.0, 0.45, 2.60), Vector3(0.84, 0.48, 0.05), _display_lit_color(Color("#ffd147")))
+	hero_mb.add_box(jt_c + Vector3(0.0, -0.68, 2.60), Vector3(3.60, 0.28, 0.05), _display_lit_color(Color("#e2e8f0")))
+	hero_mb.add_box(jt_c + Vector3(0.0, 0.0, -2.52), Vector3(4.20, 2.08, 0.12), Color("#121620"))
+	hero_mb.add_box(jt_c + Vector3(2.52, 0.0, 0.0), Vector3(0.12, 2.08, 4.20), Color("#121620"))
+	hero_mb.add_box(jt_c + Vector3(2.60, 0.08, 0.0), Vector3(0.05, 1.15, 3.20), _display_lit_color(Color("#ffd147")))
+	hero_mb.add_box(jt_c + Vector3(-2.52, 0.0, 0.0), Vector3(0.12, 2.08, 4.20), Color("#121620"))
+	hero_mb.add_box(jt_c + Vector3(-2.60, 0.08, 0.0), Vector3(0.05, 1.15, 3.20), _display_lit_color(Color("#ffd147")))
 	for sx: float in [-2.35, 2.35]:
 		for sz: float in [-2.35, 2.35]:
 			hero_mb.add_box(jt_c + Vector3(sx, 0.0, sz), Vector3(0.58, 2.45, 0.58), team_primary)
@@ -869,7 +926,7 @@ static func _build_pro_arena_environment(
 		accent_mb.add_box(Vector3(bx, 10.6, -12.6), Vector3(1.38, 2.55, 0.08), MeshBuilder.accent_masked(0.95), Vector3.ZERO, 0.78)
 		hero_mb.add_box(Vector3(bx, 10.8, -12.52), Vector3(0.94, 0.52, 0.05), team_primary)
 
-	# 4 High-Intensity Focused Pro Court Spotlights (court brightest, NO flicker)
+	# 4 Focused Pro Court Spotlights (court brightest, NO flicker)
 	var fixture_coords: Array[Vector3] = [
 		Vector3(-5.2, 11.8, -4.6),
 		Vector3(5.2, 11.8, -4.6),
@@ -878,7 +935,7 @@ static func _build_pro_arena_environment(
 	]
 	for fp: Vector3 in fixture_coords:
 		hero_mb.add_box(fp + Vector3(0.0, 0.30, 0.0), Vector3(1.05, 0.30, 1.05), steel_rafter)
-		_append_fixture_light(result, fp, palette.key_light_color, 1.35, 26.0)
+		_append_fixture_light(result, fp, palette.key_light_color, 0.58, 24.0)
 
 
 static func _build_bowl_wing(

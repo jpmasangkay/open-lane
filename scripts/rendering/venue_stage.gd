@@ -69,7 +69,7 @@ func bind_scene_nodes(
 
 func apply_venue(
 	preset_id: StringName,
-	team_primary: Color = Color("#1D4ED8"),
+	team_primary: Color = Color(-1.0, -1.0, -1.0, 1.0),
 	team_accent: Color = Color(-1.0, -1.0, -1.0, 1.0),
 	venue_seed: int = 1996
 ) -> VenueBuildResult:
@@ -77,19 +77,20 @@ func apply_venue(
 	assert(VenuePaletteData.VALID_PRESETS.has(preset_id), "Unknown venue preset: %s" % String(preset_id))
 
 	var base_palette: VenuePaletteData = VenuePaletteData.create_preset(preset_id)
+	var resolved_primary: Color = VenueBuilder.get_default_primary_color(preset_id) if team_primary.r < 0.0 else team_primary
 	var resolved_accent: Color = base_palette.accent_color if team_accent.r < 0.0 else team_accent
 	var palette: VenuePaletteData = base_palette.with_team_accent(resolved_accent)
 	var palette_errors: PackedStringArray = palette.validate()
 	assert(palette_errors.is_empty(), "Invalid VenuePaletteData: %s" % ", ".join(palette_errors))
 
 	_active_palette = palette
-	_active_team_primary = team_primary
+	_active_team_primary = resolved_primary
 	_active_team_accent = resolved_accent
 
 	var build_result: VenueBuildResult = VenueBuilder.build_venue(
 		preset_id,
 		team_primary,
-		resolved_accent,
+		team_accent,
 		venue_seed
 	)
 	_last_build_result = build_result
@@ -102,7 +103,7 @@ func apply_venue(
 		_crowd_system.populate_seats(
 			build_result.crowd_seat_positions,
 			build_result.crowd_seat_yaws,
-			team_primary,
+			resolved_primary,
 			resolved_accent,
 			venue_seed + 313
 		)
@@ -201,33 +202,40 @@ func _ensure_initialized() -> void:
 	_outline_mat.set_shader_parameter("outline_color", Color(0.045, 0.045, 0.06, 1.0))
 	_outline_mat.set_shader_parameter("outline_width_px", 2.0)
 	_outline_mat.set_shader_parameter("viewport_resolution", Vector2(960.0, 540.0))
+	_outline_mat.set_shader_parameter("max_world_extrusion", 0.026)
 
 	_court_mat = ShaderMaterial.new()
 	_court_mat.shader = toon_shader
-	_court_mat.set_shader_parameter("diffuse_gain", 1.80)
-	_court_mat.set_shader_parameter("court_brightness_lift", 0.18)
+	_court_mat.set_shader_parameter("diffuse_gain", 0.38)
+	_court_mat.set_shader_parameter("max_diffuse_factor", 0.86)
+	_court_mat.set_shader_parameter("ambient_lift", 0.06)
 
 	_framing_mat = ShaderMaterial.new()
 	_framing_mat.shader = toon_shader
-	_framing_mat.set_shader_parameter("diffuse_gain", 1.32)
-	_framing_mat.set_shader_parameter("court_brightness_lift", 0.0)
+	_framing_mat.set_shader_parameter("diffuse_gain", 0.30)
+	_framing_mat.set_shader_parameter("max_diffuse_factor", 0.60)
+	_framing_mat.set_shader_parameter("ambient_lift", 0.0)
 
 	_hero_mat = ShaderMaterial.new()
 	_hero_mat.shader = toon_shader
-	_hero_mat.set_shader_parameter("diffuse_gain", 1.50)
-	_hero_mat.set_shader_parameter("court_brightness_lift", 0.0)
+	_hero_mat.set_shader_parameter("use_alpha_emissive_mask", 1.0)
+	_hero_mat.set_shader_parameter("diffuse_gain", 0.36)
+	_hero_mat.set_shader_parameter("max_diffuse_factor", 0.80)
+	_hero_mat.set_shader_parameter("ambient_lift", 0.04)
 	_hero_mat.next_pass = _outline_mat
 
 	_accent_mat = ShaderMaterial.new()
 	_accent_mat.shader = toon_shader
 	_accent_mat.set_shader_parameter("use_alpha_accent_mask", 1.0)
-	_accent_mat.set_shader_parameter("diffuse_gain", 1.55)
-	_accent_mat.set_shader_parameter("court_brightness_lift", 0.06)
+	_accent_mat.set_shader_parameter("diffuse_gain", 0.34)
+	_accent_mat.set_shader_parameter("max_diffuse_factor", 0.74)
+	_accent_mat.set_shader_parameter("ambient_lift", 0.05)
 
 	_net_mat = ShaderMaterial.new()
 	_net_mat.shader = toon_shader
-	_net_mat.set_shader_parameter("diffuse_gain", 1.55)
-	_net_mat.set_shader_parameter("court_brightness_lift", 0.04)
+	_net_mat.set_shader_parameter("diffuse_gain", 0.38)
+	_net_mat.set_shader_parameter("max_diffuse_factor", 0.86)
+	_net_mat.set_shader_parameter("ambient_lift", 0.10)
 
 	_court_mesh_instance = _create_zone_node("CourtZone", _court_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
 	_framing_mesh_instance = _create_zone_node("FramingZone", _framing_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_ON)
@@ -283,17 +291,25 @@ func _mount_zone_meshes(result: VenueBuildResult) -> void:
 func _apply_material_colors(preset_id: StringName, palette: VenuePaletteData) -> void:
 	_accent_mat.set_shader_parameter("team_accent_color", palette.accent_color)
 
-	# Keep the court noticeably brighter than surrounding stands on dark arena bowls
-	var court_lift: float = 0.16
-	var framing_gain: float = 1.32
+	# Keep the court clearly the brightest surface (~0.66-0.80 luma) without clipping wood/concrete to white.
+	var court_cap: float = 0.96
+	var court_lift: float = 0.11
+	var framing_cap: float = 0.62
 	if preset_id == VenuePaletteData.PRESET_PRO_ARENA:
-		court_lift = 0.24
-		framing_gain = 1.05
+		court_cap = 1.04
+		court_lift = 0.15
+		framing_cap = 0.50
 	elif preset_id == VenuePaletteData.PRESET_COLLEGE_ARENA:
-		court_lift = 0.20
-		framing_gain = 1.18
-	_court_mat.set_shader_parameter("court_brightness_lift", court_lift)
-	_framing_mat.set_shader_parameter("diffuse_gain", framing_gain)
+		court_cap = 1.00
+		court_lift = 0.13
+		framing_cap = 0.55
+	elif preset_id == VenuePaletteData.PRESET_PARK:
+		court_cap = 1.04
+		court_lift = 0.13
+		framing_cap = 0.62
+	_court_mat.set_shader_parameter("max_diffuse_factor", court_cap)
+	_court_mat.set_shader_parameter("ambient_lift", court_lift)
+	_framing_mat.set_shader_parameter("max_diffuse_factor", framing_cap)
 
 
 func _apply_lighting_and_environment(
@@ -307,11 +323,11 @@ func _apply_lighting_and_environment(
 		env.background_color = palette.fog_bg_color
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 		env.ambient_light_color = palette.ambient_color
-		env.ambient_light_energy = 0.85 if preset_id == VenuePaletteData.PRESET_PRO_ARENA else 1.0
+		env.ambient_light_energy = 0.45 if preset_id == VenuePaletteData.PRESET_PRO_ARENA else 0.55
 		env.glow_enabled = false
 		env.fog_enabled = true
 		env.fog_light_color = palette.fog_bg_color
-		env.fog_density = 0.0045 if preset_id == VenuePaletteData.PRESET_PRO_ARENA else 0.0065
+		env.fog_density = 0.0040 if preset_id == VenuePaletteData.PRESET_PRO_ARENA else 0.0055
 		_world_environment.environment = env
 
 	if _key_light != null:

@@ -29,7 +29,7 @@ const DEFAULT_INTRO_FADE_SEC: float = 1.2
 var _active_palette: VenuePaletteData = null
 var _active_preset_id: StringName = VenuePaletteData.PRESET_DRIVEWAY
 var _active_team_label: String = "Venue Default"
-var _active_team_primary: Color = Color("#1D4ED8")
+var _active_team_primary: Color = Color(-1.0, -1.0, -1.0, 1.0)
 var _active_team_accent: Color = Color(-1.0, -1.0, -1.0, 1.0)
 var _posterize_mat: ShaderMaterial = null
 var _posterize_enabled: bool = false
@@ -82,7 +82,7 @@ func _process(delta: float) -> void:
 
 func apply_venue(
 	preset_id: StringName,
-	team_primary: Color = Color("#1D4ED8"),
+	team_primary: Color = Color(-1.0, -1.0, -1.0, 1.0),
 	team_accent: Color = Color(-1.0, -1.0, -1.0, 1.0),
 	venue_seed: int = 1996
 ) -> VenueBuildResult:
@@ -211,8 +211,13 @@ func _setup_posterize_material() -> void:
 func _sync_posterize_colors() -> void:
 	if _posterize_mat == null or _active_palette == null:
 		return
+	var resolved_primary: Color = (
+		_venue_stage.get_active_team_primary()
+		if _venue_stage != null
+		else VenueBuilder.get_default_primary_color(_active_preset_id)
+	)
 	_posterize_mat.set_shader_parameter("team_accent_color", _active_palette.accent_color)
-	_posterize_mat.set_shader_parameter("team_primary_color", _active_team_primary)
+	_posterize_mat.set_shader_parameter("team_primary_color", resolved_primary)
 
 
 func _configure_intro_fade_overlay() -> void:
@@ -291,8 +296,9 @@ func _on_showcase_team_cycled(
 	use_venue_default: bool
 ) -> void:
 	_active_team_label = team_label
+	var resolved_primary: Color = Color(-1.0, -1.0, -1.0, 1.0) if use_venue_default else primary
 	var resolved_accent: Color = Color(-1.0, -1.0, -1.0, 1.0) if use_venue_default else accent
-	apply_venue(_active_preset_id, primary, resolved_accent)
+	apply_venue(_active_preset_id, resolved_primary, resolved_accent)
 
 
 func _on_showcase_posterize_toggled(enabled: bool) -> void:

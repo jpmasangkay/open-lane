@@ -113,7 +113,10 @@ func populate_seats(
 		var pal_ids: PackedInt32Array = _batch_palette_indices[v]
 		for i: int in range(count):
 			var swatch: Color = _palette_picks[pal_ids[i]]
-			mm.set_instance_custom_data(i, Color(swatch.r, swatch.g, swatch.b, 1.0))
+			var linear_swatch: Color = swatch.srgb_to_linear()
+			# GL Compatibility multiplies vertex COLOR by instance_color on MultiMesh; keep WHITE so skin/hair/pants stay true!
+			mm.set_instance_color(i, Color.WHITE)
+			mm.set_instance_custom_data(i, Color(linear_swatch.r, linear_swatch.g, linear_swatch.b, 1.0))
 
 	_anim_time_sec = 0.0
 	_update_transforms()
@@ -128,7 +131,13 @@ func update_team_palette(team_primary: Color, team_accent: Color) -> void:
 		var pal_ids: PackedInt32Array = _batch_palette_indices[v]
 		for i: int in range(count):
 			var swatch: Color = _palette_picks[pal_ids[i]]
-			mm.set_instance_custom_data(i, Color(swatch.r, swatch.g, swatch.b, 1.0))
+			var linear_swatch: Color = swatch.srgb_to_linear()
+			mm.set_instance_color(i, Color.WHITE)
+			mm.set_instance_custom_data(i, Color(linear_swatch.r, linear_swatch.g, linear_swatch.b, 1.0))
+
+
+func get_palette_picks() -> PackedColorArray:
+	return _palette_picks
 
 
 func set_reaction_state(state: StringName) -> void:
@@ -193,8 +202,9 @@ func _ensure_initialized() -> void:
 	_crowd_material = ShaderMaterial.new()
 	_crowd_material.shader = _toon_shader
 	_crowd_material.set_shader_parameter("use_instance_custom_tint", 1.0)
-	_crowd_material.set_shader_parameter("diffuse_gain", 1.45)
-	_crowd_material.set_shader_parameter("court_brightness_lift", 0.0)
+	_crowd_material.set_shader_parameter("diffuse_gain", 0.36)
+	_crowd_material.set_shader_parameter("max_diffuse_factor", 0.74)
+	_crowd_material.set_shader_parameter("ambient_lift", 0.14)
 
 	_variant_meshes.resize(VARIANT_COUNT)
 	_variant_tri_counts.resize(VARIANT_COUNT)
@@ -213,7 +223,7 @@ func _ensure_initialized() -> void:
 
 		var mm: MultiMesh = MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.use_colors = false
+		mm.use_colors = true
 		mm.use_custom_data = true
 		mm.mesh = mesh
 		mm.instance_count = 0
@@ -235,20 +245,21 @@ func _ensure_initialized() -> void:
 
 
 func _rebuild_palette_picks(team_primary: Color, team_accent: Color) -> void:
-	# Exactly 12 distinct crowd palette picks mixing home team colors with grounded streetwear tones
+	# 12 lively crowd palette picks mixing home team colors with crisp arena streetwear
+	var bright_primary: Color = team_primary.lerp(Color.WHITE, 0.14)
 	_palette_picks = PackedColorArray([
-		team_primary,
+		bright_primary,
 		team_accent,
-		team_primary.lerp(Color.WHITE, 0.25),
-		team_accent.lerp(Color("#1e2028"), 0.20),
-		Color("#e5e7eb"), # Crisp white tee
-		Color("#272b34"), # Charcoal hoodie
-		Color("#3f4d63"), # Denim jacket
-		Color("#8f3a2e"), # Brick sweatshirt
-		Color("#386641"), # Forest pullover
-		Color("#b08968"), # Tan flannel
-		Color("#5a4d73"), # Muted plum hoodie
-		Color("#d6c7a9"), # Cream crewneck
+		team_primary.lerp(Color.WHITE, 0.38),
+		team_accent.lerp(Color("#2a2d36"), 0.18),
+		Color("#eef2f6"), # Crisp white tee
+		Color("#3b82f6"), # Bright denim / sky pullover
+		Color("#d9483b"), # Varsity crimson hoodie
+		Color("#2e8b57"), # Emerald crewneck
+		Color("#e5a93c"), # Mustard sweatshirt
+		Color("#c49a6c"), # Warm tan flannel
+		Color("#7c5cbf"), # Retro violet jacket
+		Color("#4b5563"), # Slate heather hoodie
 	])
 	assert(_palette_picks.size() == PALETTE_PICK_COUNT, "CrowdSystem must define exactly 12 palette picks")
 

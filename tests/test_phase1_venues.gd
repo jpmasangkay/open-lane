@@ -200,6 +200,7 @@ func _test_all_five_venues_and_budgets() -> void:
 		_check(total_tris <= MAX_VISIBLE_TRIANGLES, "%s total triangles %d <= 120,000" % [String(preset_id), total_tris])
 		_check(total_draw_calls <= MAX_DRAW_CALLS, "%s total draw calls %d <= 150" % [String(preset_id), total_draw_calls])
 		_check(_verify_court_normals_upward(res.court_mesh), "%s court surface normals face upward (+Y)" % String(preset_id))
+		_check(_verify_hero_prop_colors(res.hero_props_mesh), "%s HeroPropsZone has bright backboard & orange rim vertex colors" % String(preset_id))
 
 		if preset_id == VenuePaletteData.PRESET_DRIVEWAY:
 			_check(crowd.get_active_spectator_count() == 0, "DRIVEWAY has 0 crowd spectators")
@@ -223,6 +224,23 @@ func _verify_court_normals_upward(court_mesh: ArrayMesh) -> bool:
 			upward_count += 1
 	# Virtually all court vertices (floor planks, apron, lines) face +Y (except tiny driveway oil-stain rim sides)
 	return float(upward_count) / float(normals.size()) > 0.90
+
+
+func _verify_hero_prop_colors(hero_mesh: ArrayMesh) -> bool:
+	if hero_mesh == null or hero_mesh.get_surface_count() <= 0:
+		return false
+	var arrays: Array = hero_mesh.surface_get_arrays(0)
+	var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR] as PackedColorArray
+	var has_bright_backboard: bool = false
+	var has_orange_rim: bool = false
+	for c: Color in colors:
+		if c.get_luminance() > 0.72 and c.a > 0.5:
+			has_bright_backboard = true
+		if c.r > 0.75 and c.g > 0.25 and c.b < 0.30 and c.a > 0.5:
+			has_orange_rim = true
+		if has_bright_backboard and has_orange_rim:
+			return true
+	return false
 
 
 func _test_team_accent_overrides() -> void:
@@ -261,6 +279,17 @@ func _test_team_accent_overrides() -> void:
 		"NBA Cleveland Cavaliers accent (#FDBB30) overrides PRO_ARENA slot [4]"
 	)
 
+	# 4) Verify switching to UCLA then resetting to Venue Default resets BOTH primary and accent colors
+	shell.apply_venue(VenuePaletteData.PRESET_PRO_ARENA, Color("#2D68C4"), Color("#F2A900"))
+	shell.apply_venue(VenuePaletteData.PRESET_PRO_ARENA)
+	var default_pro_primary: Color = VenueBuilder.get_default_primary_color(VenuePaletteData.PRESET_PRO_ARENA)
+	var default_pro_accent: Color = VenuePaletteData.create_preset(VenuePaletteData.PRESET_PRO_ARENA).accent_color
+	_check(
+		shell.get_venue_stage().get_active_team_primary().is_equal_approx(default_pro_primary)
+		and shell.get_active_palette().accent_color.is_equal_approx(default_pro_accent),
+		"Venue Default cleanly resets BOTH primary (#252832) and accent (#f2a900) on PRO_ARENA"
+	)
+
 	if bus != null and bus.is_connected("venue_changed", cb):
 		bus.disconnect("venue_changed", cb)
 
@@ -281,12 +310,38 @@ func _test_crowd_reactions_and_batching() -> void:
 	_check(crowd.get_palette_pick_count() == 12, "CrowdSystem exposes 12 palette picks")
 	_check(crowd.get_active_draw_call_count() <= 8, "Crowd batched cleanly into <= 8 MultiMesh draw calls (%d)" % crowd.get_active_draw_call_count())
 
-	# Count MultiMeshInstance3D children directly
+	# Verify palette saturation/luminance spread & GLES3 use_colors + use_custom_data wiring
+	var picks: PackedColorArray = crowd.get_palette_picks()
+	var saturated_picks: int = 0
+	var min_luma: float = 1.0
+	var max_luma: float = 0.0
+	for p: Color in picks:
+		if p.s > 0.35 and p.v > 0.40:
+			saturated_picks += 1
+		var l: float = p.get_luminance()
+		min_luma = minf(min_luma, l)
+		max_luma = maxf(max_luma, l)
+	_check(
+		saturated_picks >= 6 and (max_luma - min_luma) > 0.45,
+		"CrowdSystem 12 palette picks have vibrant saturation (%d/12) & luminance spread (%.2f)" % [saturated_picks, max_luma - min_luma]
+	)
+
+	var toon_shader: Shader = ResourceLoader.load("res://shaders/toon_flat.gdshader") as Shader
+	_check(
+		toon_shader != null and toon_shader.code.contains("varying vec4 v_instance_custom") and toon_shader.code.contains("v_instance_custom = INSTANCE_CUSTOM"),
+		"toon_flat.gdshader passes INSTANCE_CUSTOM via varying to fragment()"
+	)
+
+	# Count MultiMeshInstance3D children directly & verify use_colors + use_custom_data enabled for GLES3
 	var mmi_count: int = 0
+	var all_mm_wired: bool = true
 	for child: Node in crowd.get_children():
 		if child is MultiMeshInstance3D:
 			mmi_count += 1
-	_check(mmi_count == 8, "CrowdSystem renders via 8 MultiMeshInstance3D nodes")
+			var mm: MultiMesh = (child as MultiMeshInstance3D).multimesh
+			if mm == null or not mm.use_colors or not mm.use_custom_data:
+				all_mm_wired = false
+	_check(mmi_count == 8 and all_mm_wired, "CrowdSystem renders via 8 MultiMeshInstance3D nodes with use_colors & use_custom_data")
 
 	var first_mesh_before: Mesh = (crowd.get_child(0) as MultiMeshInstance3D).multimesh.mesh
 

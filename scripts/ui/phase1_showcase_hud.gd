@@ -30,7 +30,7 @@ const SAMPLE_TEAM_LABELS: PackedStringArray = [
 	"Los Angeles Lakers",
 ]
 const SAMPLE_TEAM_PRIMARIES: PackedColorArray = [
-	Color("#1D4ED8"),
+	Color(-1.0, -1.0, -1.0, 1.0), # Sentinel: reset to venue neutral default primary
 	Color("#1D4ED8"),
 	Color("#166534"),
 	Color("#CE1141"),
