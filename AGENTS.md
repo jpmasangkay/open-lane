@@ -1,0 +1,17 @@
+# Open Lane — Non-Negotiable Project Rules
+
+1. **Engine & Renderer:** Godot 4.7.2 stable, Compatibility (`gl_compatibility`) renderer ONLY. Zero external addons or plugins.
+2. **Language Standard:** Strict-typed GDScript everywhere (explicit types on all variables, parameters, return values, and typed arrays/dictionaries). Zero untyped warnings.
+3. **100% Procedural Asset Policy:** NO imported `.glb`, `.obj`, `.png`, `.jpg`, `.ttf`, `.otf`, `.wav`, `.ogg`, or `.mp3` files. Every mesh (`SurfaceTool`/`ArrayMesh`), material/shader, UI graphic, 5x7 bitmap glyph quad, and synthesized `AudioStreamWAV` MUST be generated purely in code.
+4. **Narrative Fidelity:** `docs/open_lane_narrative_bible.pdf` is the sole source of truth for all teams (real USA high schools, real NCAA D1 colleges, all 30 NBA teams), original NPCs, story acts, 16 Key Games, playoff arcs, 12 side quests, 6 sponsors, 60 social posts, choice matrix, 4 endings, and 10 cutscene shot lists. NEVER invent plot, fake teams, or unapproved characters. Implement all narrative content as typed `Resource` data matching the appendix schemas (`PlayerData`, `TeamData`, `KeyGameData`, `StoryNodeData`, `ChoiceData`).
+5. **Rendering Architecture:**
+   - 3D world renders inside a `960x540` `SubViewport` with nearest-neighbor scaling.
+   - All HUD/menus render on a separate crisp native-resolution `CanvasLayer`.
+   - Flat-shaded low-poly + 3-step custom toon shader + 2px near-black inverted-hull outline. No bloom. Optional 32-step/channel posterize pass preserving team colors.
+   - Court is always the brightest element. Max 6 lights per surface (1 directional key @ 1.6, 1 fill @ 0.5, <= 4 fixture lights).
+6. **Performance Budgets (60 fps mid-range Android, landscape):**
+   - `<= 120,000` visible triangles, `<= 150` draw calls, crowd via `MultiMeshInstance3D`.
+   - Touch controls primary + full gamepad navigation across gameplay and menus.
+7. **Phase-Gated Workflow:**
+   - Never skip ahead or rewrite completed phases without permission.
+   - Every phase ends with a runnable test scene + automated headless verification script (`godot --headless --script res://tests/...`) confirming zero script/parse errors and budget compliance.
