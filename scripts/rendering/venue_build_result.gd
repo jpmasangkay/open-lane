@@ -12,6 +12,9 @@ var framing_mesh: ArrayMesh = null
 var hero_props_mesh: ArrayMesh = null
 var accent_mesh: ArrayMesh = null
 var net_mesh: ArrayMesh = null
+var signage_mesh: ArrayMesh = null
+var backdrop_mesh: ArrayMesh = null
+var horizon_mesh: ArrayMesh = null
 
 # Exact real-world scale metrics
 var rim_center: Vector3 = Vector3(0.0, 3.05, -5.42)
@@ -25,6 +28,11 @@ var base_triangle_count: int = 0
 var outline_triangle_count: int = 0
 var total_rendered_triangles: int = 0
 var venue_draw_calls: int = 0
+var signage_triangle_count: int = 0
+var signage_glyph_quad_count: int = 0
+var backdrop_triangle_count: int = 0
+var horizon_triangle_count: int = 0
+var team_ribbon_text: String = ""
 
 # Fixture light descriptors (strictly <= VenuePaletteData.MAX_FIXTURE_LIGHTS = 4)
 var fixture_positions: PackedVector3Array = PackedVector3Array()

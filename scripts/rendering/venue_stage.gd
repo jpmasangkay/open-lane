@@ -29,6 +29,9 @@ var _framing_mesh_instance: MeshInstance3D = null
 var _hero_mesh_instance: MeshInstance3D = null
 var _accent_mesh_instance: MeshInstance3D = null
 var _net_mesh_instance: MeshInstance3D = null
+var _signage_mesh_instance: MeshInstance3D = null
+var _backdrop_mesh_instance: MeshInstance3D = null
+var _horizon_mesh_instance: MeshInstance3D = null
 
 var _court_mat: ShaderMaterial = null
 var _framing_mat: ShaderMaterial = null
@@ -36,6 +39,9 @@ var _hero_mat: ShaderMaterial = null
 var _outline_mat: ShaderMaterial = null
 var _accent_mat: ShaderMaterial = null
 var _net_mat: ShaderMaterial = null
+var _signage_mat: ShaderMaterial = null
+var _backdrop_mat: ShaderMaterial = null
+var _horizon_mat: ShaderMaterial = null
 
 var _fixture_lights: Array[OmniLight3D] = []
 var _fixture_base_energies: PackedFloat32Array = PackedFloat32Array()
@@ -76,7 +82,8 @@ func apply_venue(
 	preset_id: StringName,
 	team_primary: Color = Color(-1.0, -1.0, -1.0, 1.0),
 	team_accent: Color = Color(-1.0, -1.0, -1.0, 1.0),
-	venue_seed: int = 1996
+	venue_seed: int = 1996,
+	team_label: String = ""
 ) -> VenueBuildResult:
 	_ensure_initialized()
 	assert(VenuePaletteData.VALID_PRESETS.has(preset_id), "Unknown venue preset: %s" % String(preset_id))
@@ -96,12 +103,14 @@ func apply_venue(
 		preset_id,
 		team_primary,
 		team_accent,
-		venue_seed
+		venue_seed,
+		team_label
 	)
 	_last_build_result = build_result
 
 	_mount_zone_meshes(build_result)
 	_apply_material_colors(preset_id, palette)
+	_apply_surface_textures(preset_id)
 	_apply_lighting_and_environment(preset_id, palette, build_result)
 
 	if _crowd_system != null:
@@ -168,6 +177,36 @@ func get_crowd_system() -> CrowdSystem:
 	return _crowd_system
 
 
+func get_court_material() -> ShaderMaterial:
+	_ensure_initialized()
+	return _court_mat
+
+
+func get_framing_material() -> ShaderMaterial:
+	_ensure_initialized()
+	return _framing_mat
+
+
+func get_accent_material() -> ShaderMaterial:
+	_ensure_initialized()
+	return _accent_mat
+
+
+func get_signage_mesh_instance() -> MeshInstance3D:
+	_ensure_initialized()
+	return _signage_mesh_instance
+
+
+func get_backdrop_mesh_instance() -> MeshInstance3D:
+	_ensure_initialized()
+	return _backdrop_mesh_instance
+
+
+func get_horizon_mesh_instance() -> MeshInstance3D:
+	_ensure_initialized()
+	return _horizon_mesh_instance
+
+
 func is_fixture_flicker_active() -> bool:
 	return _fixture_flicker_active
 
@@ -215,8 +254,10 @@ func _ensure_initialized() -> void:
 
 	var toon_shader: Shader = ResourceLoader.load("res://shaders/toon_flat.gdshader") as Shader
 	var outline_shader: Shader = ResourceLoader.load("res://shaders/outline_hull.gdshader") as Shader
+	var sky_shader: Shader = ResourceLoader.load("res://shaders/sky_backdrop.gdshader") as Shader
 	assert(toon_shader != null, "VenueStage failed to load res://shaders/toon_flat.gdshader")
 	assert(outline_shader != null, "VenueStage failed to load res://shaders/outline_hull.gdshader")
+	assert(sky_shader != null, "VenueStage failed to load res://shaders/sky_backdrop.gdshader")
 
 	_outline_mat = ShaderMaterial.new()
 	_outline_mat.shader = outline_shader
@@ -258,11 +299,30 @@ func _ensure_initialized() -> void:
 	_net_mat.set_shader_parameter("max_diffuse_factor", 0.86)
 	_net_mat.set_shader_parameter("ambient_lift", 0.10)
 
+	_signage_mat = ShaderMaterial.new()
+	_signage_mat.shader = toon_shader
+	_signage_mat.set_shader_parameter("use_alpha_emissive_mask", 1.0)
+	_signage_mat.set_shader_parameter("diffuse_gain", 0.42)
+	_signage_mat.set_shader_parameter("max_diffuse_factor", 0.88)
+	_signage_mat.set_shader_parameter("ambient_lift", 0.16)
+
+	_backdrop_mat = ShaderMaterial.new()
+	_backdrop_mat.shader = sky_shader
+
+	_horizon_mat = ShaderMaterial.new()
+	_horizon_mat.shader = toon_shader
+	_horizon_mat.set_shader_parameter("diffuse_gain", 0.30)
+	_horizon_mat.set_shader_parameter("max_diffuse_factor", 0.62)
+	_horizon_mat.set_shader_parameter("ambient_lift", 0.08)
+
 	_court_mesh_instance = _create_zone_node("CourtZone", _court_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
 	_framing_mesh_instance = _create_zone_node("FramingZone", _framing_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_ON)
 	_hero_mesh_instance = _create_zone_node("HeroPropsZone", _hero_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_ON)
 	_accent_mesh_instance = _create_zone_node("AccentZone", _accent_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_ON)
 	_net_mesh_instance = _create_zone_node("NetZone", _net_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
+	_signage_mesh_instance = _create_zone_node("SignageZone", _signage_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
+	_backdrop_mesh_instance = _create_zone_node("BackdropZone", _backdrop_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
+	_horizon_mesh_instance = _create_zone_node("HorizonZone", _horizon_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
 
 	# Pre-allocate exactly MAX_FIXTURE_LIGHTS (4) OmniLight3D nodes (zero runtime node thrashing)
 	_fixture_lights.resize(VenuePaletteData.MAX_FIXTURE_LIGHTS)
@@ -301,29 +361,35 @@ func _mount_zone_meshes(result: VenueBuildResult) -> void:
 	_hero_mesh_instance.mesh = result.hero_props_mesh
 	_accent_mesh_instance.mesh = result.accent_mesh
 	_net_mesh_instance.mesh = result.net_mesh
+	_signage_mesh_instance.mesh = result.signage_mesh
+	_backdrop_mesh_instance.mesh = result.backdrop_mesh
+	_horizon_mesh_instance.mesh = result.horizon_mesh
 
-	_court_mesh_instance.visible = result.court_mesh.get_surface_count() > 0
-	_framing_mesh_instance.visible = result.framing_mesh.get_surface_count() > 0
-	_hero_mesh_instance.visible = result.hero_props_mesh.get_surface_count() > 0
-	_accent_mesh_instance.visible = result.accent_mesh.get_surface_count() > 0
-	_net_mesh_instance.visible = result.net_mesh.get_surface_count() > 0
+	_court_mesh_instance.visible = result.court_mesh != null and result.court_mesh.get_surface_count() > 0
+	_framing_mesh_instance.visible = result.framing_mesh != null and result.framing_mesh.get_surface_count() > 0
+	_hero_mesh_instance.visible = result.hero_props_mesh != null and result.hero_props_mesh.get_surface_count() > 0
+	_accent_mesh_instance.visible = result.accent_mesh != null and result.accent_mesh.get_surface_count() > 0
+	_net_mesh_instance.visible = result.net_mesh != null and result.net_mesh.get_surface_count() > 0
+	_signage_mesh_instance.visible = result.signage_mesh != null and result.signage_mesh.get_surface_count() > 0
+	_backdrop_mesh_instance.visible = result.backdrop_mesh != null and result.backdrop_mesh.get_surface_count() > 0
+	_horizon_mesh_instance.visible = result.horizon_mesh != null and result.horizon_mesh.get_surface_count() > 0
 
 
 func _apply_material_colors(preset_id: StringName, palette: VenuePaletteData) -> void:
 	_accent_mat.set_shader_parameter("team_accent_color", palette.accent_color)
 
-	# Keep the court clearly the brightest surface (~0.66-0.80 luma) without clipping wood/concrete to white.
+	# Keep the court clearly the brightest surface (~0.55-0.72 mean luma) without clipping wood/concrete to white.
 	var court_cap: float = 0.96
 	var court_lift: float = 0.11
 	var framing_cap: float = 0.62
 	if preset_id == VenuePaletteData.PRESET_PRO_ARENA:
 		court_cap = 1.04
 		court_lift = 0.15
-		framing_cap = 0.50
+		framing_cap = 0.48
 	elif preset_id == VenuePaletteData.PRESET_COLLEGE_ARENA:
 		court_cap = 1.00
 		court_lift = 0.13
-		framing_cap = 0.55
+		framing_cap = 0.62
 	elif preset_id == VenuePaletteData.PRESET_PARK:
 		court_cap = 1.04
 		court_lift = 0.13
@@ -331,6 +397,47 @@ func _apply_material_colors(preset_id: StringName, palette: VenuePaletteData) ->
 	_court_mat.set_shader_parameter("max_diffuse_factor", court_cap)
 	_court_mat.set_shader_parameter("ambient_lift", court_lift)
 	_framing_mat.set_shader_parameter("max_diffuse_factor", framing_cap)
+
+
+func _apply_surface_textures(preset_id: StringName) -> void:
+	var white_tex: ImageTexture = ProceduralTextureBank.get_white_texture()
+	for mat: ShaderMaterial in [_court_mat, _framing_mat, _accent_mat]:
+		mat.set_shader_parameter("surface_tex", white_tex)
+		mat.set_shader_parameter("surface_tex_strength", 0.0)
+		mat.set_shader_parameter("surface_tex_gain", 1.0)
+		mat.set_shader_parameter("surface_tex_scale", Vector2(0.5, 0.5))
+		mat.set_shader_parameter("surface_tex_mode", 0)
+
+	match preset_id:
+		VenuePaletteData.PRESET_DRIVEWAY:
+			_bind_surface_tex(_court_mat, ProceduralTextureBank.TEX_CONCRETE_DRIVEWAY, 0.85, Vector2(0.32, 0.32), 0)
+			_bind_surface_tex(_framing_mat, ProceduralTextureBank.TEX_WOOD_FENCE, 0.85, Vector2(0.55, 0.55), 3)
+		VenuePaletteData.PRESET_PARK:
+			_bind_surface_tex(_court_mat, ProceduralTextureBank.TEX_ASPHALT_PARK, 0.85, Vector2(0.42, 0.42), 0)
+			_bind_surface_tex(_accent_mat, ProceduralTextureBank.TEX_PAINT_WORN_PARK, 0.80, Vector2(0.45, 0.45), 0)
+		VenuePaletteData.PRESET_SCHOOL_GYM:
+			_bind_surface_tex(_court_mat, ProceduralTextureBank.TEX_HARDWOOD_GYM, 0.90, Vector2(0.52, 0.34), 0)
+			_bind_surface_tex(_framing_mat, ProceduralTextureBank.TEX_BRICK_GYM, 0.85, Vector2(0.38, 0.52), 1)
+		VenuePaletteData.PRESET_COLLEGE_ARENA:
+			_bind_surface_tex(_court_mat, ProceduralTextureBank.TEX_HARDWOOD_ARENA, 0.85, Vector2(0.48, 0.30), 0)
+			_bind_surface_tex(_accent_mat, ProceduralTextureBank.TEX_LED_MATRIX, 0.80, Vector2(1.40, 1.40), 2)
+		VenuePaletteData.PRESET_PRO_ARENA:
+			_bind_surface_tex(_court_mat, ProceduralTextureBank.TEX_HARDWOOD_ARENA, 0.90, Vector2(0.48, 0.30), 0)
+			_bind_surface_tex(_accent_mat, ProceduralTextureBank.TEX_LED_MATRIX, 0.85, Vector2(1.40, 1.40), 2)
+
+
+func _bind_surface_tex(
+	mat: ShaderMaterial,
+	tex_id: StringName,
+	strength: float,
+	uv_scale: Vector2,
+	mode: int
+) -> void:
+	mat.set_shader_parameter("surface_tex", ProceduralTextureBank.get_texture(tex_id))
+	mat.set_shader_parameter("surface_tex_strength", strength)
+	mat.set_shader_parameter("surface_tex_gain", ProceduralTextureBank.get_neutral_gain(tex_id))
+	mat.set_shader_parameter("surface_tex_scale", uv_scale)
+	mat.set_shader_parameter("surface_tex_mode", mode)
 
 
 func _apply_lighting_and_environment(
@@ -344,7 +451,11 @@ func _apply_lighting_and_environment(
 		env.background_color = palette.fog_bg_color
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 		env.ambient_light_color = palette.ambient_color
-		env.ambient_light_energy = 0.45 if preset_id == VenuePaletteData.PRESET_PRO_ARENA else 0.55
+		env.ambient_light_energy = (
+			0.44 if preset_id == VenuePaletteData.PRESET_PRO_ARENA else (
+				0.58 if preset_id == VenuePaletteData.PRESET_COLLEGE_ARENA else 0.55
+			)
+		)
 		env.glow_enabled = false
 		env.fog_enabled = true
 		env.fog_light_color = palette.fog_bg_color

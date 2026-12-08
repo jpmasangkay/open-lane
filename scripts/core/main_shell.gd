@@ -87,18 +87,24 @@ func apply_venue(
 	preset_id: StringName,
 	team_primary: Color = Color(-1.0, -1.0, -1.0, 1.0),
 	team_accent: Color = Color(-1.0, -1.0, -1.0, 1.0),
-	venue_seed: int = 1996
+	venue_seed: int = 1996,
+	team_label: String = ""
 ) -> VenueBuildResult:
 	_active_preset_id = preset_id
 	_active_team_primary = team_primary
 	_active_team_accent = team_accent
+	if not team_label.is_empty():
+		_active_team_label = team_label
+	elif team_primary.r < 0.0 and team_accent.r < 0.0:
+		_active_team_label = "Venue Default"
 
 	assert(_venue_stage != null, "MainShell requires %VenueStage")
 	var build_result: VenueBuildResult = _venue_stage.apply_venue(
 		preset_id,
 		team_primary,
 		team_accent,
-		venue_seed
+		venue_seed,
+		_active_team_label
 	)
 	_active_palette = _venue_stage.get_active_palette()
 	if _rig_showcase != null:

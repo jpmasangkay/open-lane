@@ -25,12 +25,26 @@ uniform float diffuse_gain : hint_range(0.05, 1.5) = 0.34;
 uniform float max_diffuse_factor : hint_range(0.20, 1.6) = 0.78;
 uniform float ambient_lift : hint_range(0.0, 0.40) = 0.0;
 
+uniform sampler2D surface_tex : hint_default_white, filter_nearest, repeat_enable;
+uniform float surface_tex_strength : hint_range(0.0, 1.0) = 0.0;
+uniform float surface_tex_gain : hint_range(0.8, 1.25) = 1.0;
+uniform vec2 surface_tex_scale = vec2(0.5, 0.5);
+// 0 = horizontal court/key XZ (preserves crisp painted lines at y >= 0.0042)
+// 1 = vertical walls (XY/ZY box projection, abs(n.y) < 0.5)
+// 2 = vertical LED ribbon dot matrix (abs(n.y) < 0.5)
+// 3 = X-facing driveway privacy fence slats (abs(n.x) > 0.7 and y < 2.2)
+uniform int surface_tex_mode = 0;
+
 varying vec4 v_vertex_color;
 varying vec4 v_instance_custom;
+varying vec3 v_world_pos;
+varying vec3 v_world_normal;
 
 void vertex() {
 	v_vertex_color = COLOR;
 	v_instance_custom = INSTANCE_CUSTOM;
+	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	v_world_normal = normalize(mat3(MODEL_MATRIX) * NORMAL);
 }
 
 void fragment() {
@@ -60,6 +74,38 @@ void fragment() {
 
 	vec3 tinted_color = accent_target * baked_luma;
 	vec3 final_albedo = clamp(mix(base_color, tinted_color, total_accent_weight), vec3(0.0), vec3(1.0));
+
+	// Subtle low-contrast world-space procedural surface texture modulation (zero UV conflict with outlines)
+	if (surface_tex_strength > 0.001) {
+		vec3 wn = abs(v_world_normal);
+		float tex_mask = 0.0;
+		vec2 tex_uv = vec2(0.0);
+		if (surface_tex_mode == 0) {
+			if (v_world_normal.y > 0.7 && v_world_pos.y < 0.0042) {
+				tex_mask = 1.0;
+				tex_uv = v_world_pos.xz * surface_tex_scale;
+			}
+		} else if (surface_tex_mode == 1) {
+			if (wn.y < 0.5) {
+				tex_mask = 1.0;
+				tex_uv = (wn.x > wn.z ? v_world_pos.zy : v_world_pos.xy) * surface_tex_scale;
+			}
+		} else if (surface_tex_mode == 2) {
+			if (wn.y < 0.5) {
+				tex_mask = 1.0;
+				tex_uv = (wn.x > wn.z ? v_world_pos.zy : v_world_pos.xy) * surface_tex_scale;
+			}
+		} else if (surface_tex_mode == 3) {
+			if (wn.x > 0.7 && v_world_pos.y < 2.2) {
+				tex_mask = 1.0;
+				tex_uv = v_world_pos.zy * surface_tex_scale;
+			}
+		}
+		if (tex_mask > 0.5) {
+			vec3 tex_sample = texture(surface_tex, tex_uv).rgb * surface_tex_gain;
+			final_albedo = clamp(final_albedo * mix(vec3(1.0), tex_sample, surface_tex_strength), vec3(0.0), vec3(1.0));
+		}
+	}
 
 	ALBEDO = final_albedo;
 	ROUGHNESS = 1.0;
