@@ -25,7 +25,16 @@ var _outline_mat: ShaderMaterial = null
 var _shadow_mat: ShaderMaterial = null
 var _triangle_count: int = 0
 var _spin_angle: float = 0.0
+var _last_ik_applied: bool = false
 var _initialized: bool = false
+
+
+static func is_ik_active_for_mode(ball_mode: StringName) -> bool:
+	return ball_mode != MODE_NONE
+
+
+func was_ik_applied_last_update() -> bool:
+	return _last_ik_applied
 
 
 func _ready() -> void:
@@ -42,15 +51,19 @@ func update_for_player(
 	ball_mode: StringName,
 	clip_time_sec: float,
 	clip_duration_sec: float,
-	apex_time_sec: float = 0.55
+	apex_time_sec: float = 0.55,
+	sync_skeleton: bool = true
 ) -> void:
 	_ensure_initialized()
+	_last_ik_applied = false
 	if rig == null or rig.get_metrics() == null:
 		visible = false
 		return
 
-	if ball_mode == MODE_NONE:
+	if not is_ik_active_for_mode(ball_mode):
 		visible = false
+		if sync_skeleton:
+			rig.sync_skeleton_from_joints()
 		return
 
 	visible = true
@@ -172,10 +185,13 @@ func update_for_player(
 
 	if snap_left and ik_blend_l > 0.01:
 		solve_arm_ik_lite(rig, true, target_l, ik_blend_l)
+		_last_ik_applied = true
 	if snap_right and ik_blend_r > 0.01:
 		solve_arm_ik_lite(rig, false, target_r, ik_blend_r)
+		_last_ik_applied = true
 
-	rig.sync_skeleton_from_joints()
+	if sync_skeleton:
+		rig.sync_skeleton_from_joints()
 
 	if is_inside_tree():
 		global_position = ball_world

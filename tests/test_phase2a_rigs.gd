@@ -226,9 +226,74 @@ func _test_player_rig_hierarchy_skinning_and_wingspan() -> void:
 	_check(skin_ok and no_nan, "rigid-weighted single body ArrayMesh has valid ARRAY_BONES, ARRAY_WEIGHTS & finite verts (%d tris)" % rig.get_body_triangle_count())
 	_check(rig.get_estimated_draw_calls() <= MAX_DRAW_CALLS_PER_PLAYER, "PlayerRig stays <= %d draw calls (actual=%d)" % [MAX_DRAW_CALLS_PER_PLAYER, rig.get_estimated_draw_calls()])
 
-	# Verify jersey glyph strip parented to spine joint
-	var glyph_mi: MeshInstance3D = rig.get_joint(&"spine").get_node_or_null("JerseyGlyphsMesh") as MeshInstance3D
-	_check(glyph_mi != null and glyph_mi.mesh != null and glyph_mi.mesh.get_surface_count() == 1, "5x7 jersey glyph strip attached to spine joint as 1 draw call")
+	# Verify jersey glyph strip locked directly to Skeleton3D 'spine' BoneAttachment3D (1 draw call)
+	var spine_attach: BoneAttachment3D = rig.get_spine_attachment()
+	var glyph_mi: MeshInstance3D = rig.get_glyph_mesh_instance()
+	_check(
+		spine_attach != null and spine_attach.get_parent() == rig.get_skeleton()
+		and spine_attach.bone_name == "spine" and spine_attach.bone_idx == CharacterMeshBuilder.BONE_SPINE
+		and glyph_mi != null and glyph_mi.get_parent() == spine_attach
+		and glyph_mi.mesh != null and glyph_mi.mesh.get_surface_count() == 1,
+		"5x7 jersey glyph strip bound to Skeleton3D 'spine' BoneAttachment3D as 1 draw call"
+	)
+
+	# Verify horizontal symmetry around X=0, flush torso offset, and shoulder fit across SLIM/AVG/HEAVY
+	var glyph_checks_ok: bool = true
+	var max_asym_m: float = 0.0
+	var max_surface_err_m: float = 0.0
+	var checked_names: PackedStringArray = PackedStringArray()
+	for roster_idx: int in [0, 2, 3, 4]: # Key (VANCE #7 AVG), Dante (NOVAK #1 SLIM), Andre (THORNE #34 HEAVY), Soren (LINDQVIST #14 SLIM)
+		var p_test: PlayerData = roster[roster_idx]
+		rig.apply_player_data(p_test, dunbar)
+		var pm: CharacterMeshBuilder.RigMetrics = rig.get_metrics()
+		var g_mesh: ArrayMesh = rig.get_glyph_mesh_instance().mesh as ArrayMesh
+		var g_arrays: Array = g_mesh.surface_get_arrays(0)
+		var g_verts: PackedVector3Array = g_arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array
+
+		var f_min_x: float = 999.0
+		var f_max_x: float = -999.0
+		var bn_min_x: float = 999.0
+		var bn_max_x: float = -999.0
+		var bname_min_x: float = 999.0
+		var bname_max_x: float = -999.0
+		var back_name_split_y: float = pm.torso_h * 0.60
+
+		for v: Vector3 in g_verts:
+			var f_y: float = clampf(v.y / maxf(pm.torso_h, 0.01), 0.0, 1.0)
+			var expected_surf_z: float = CharacterMeshBuilder.get_torso_surface_z(pm, f_y)
+			var clearance: float = absf(v.z) - expected_surf_z
+			max_surface_err_m = maxf(max_surface_err_m, absf(clearance - CharacterMeshBuilder.JERSEY_GLYPH_SURFACE_OFFSET_M))
+			if clearance < 0.004 or clearance > 0.015:
+				glyph_checks_ok = false
+			if v.z < 0.0:
+				f_min_x = minf(f_min_x, v.x)
+				f_max_x = maxf(f_max_x, v.x)
+			elif v.y >= back_name_split_y:
+				bname_min_x = minf(bname_min_x, v.x)
+				bname_max_x = maxf(bname_max_x, v.x)
+			else:
+				bn_min_x = minf(bn_min_x, v.x)
+				bn_max_x = maxf(bn_max_x, v.x)
+
+		var f_asym: float = absf(f_min_x + f_max_x)
+		var bn_asym: float = absf(bn_min_x + bn_max_x)
+		var bname_asym: float = absf(bname_min_x + bname_max_x)
+		max_asym_m = maxf(max_asym_m, maxf(f_asym, maxf(bn_asym, bname_asym)))
+		var flat_w_name: float = CharacterMeshBuilder.get_torso_flat_width(pm, CharacterMeshBuilder.BACK_NAME_HEIGHT_FRAC - 0.0725)
+		var back_name_w: float = bname_max_x - bname_min_x
+		if (
+			f_asym > 0.005 or bn_asym > 0.005 or bname_asym > 0.005
+			or back_name_w <= 0.01 or back_name_w > flat_w_name + 0.002
+			or maxf(absf(bname_min_x), absf(bname_max_x)) >= pm.shoulder_x
+		):
+			glyph_checks_ok = false
+		checked_names.append("%s#%s" % [p_test.display_name.split(" ", false)[-1].to_upper(), p_test.jersey_number])
+	_check(
+		glyph_checks_ok,
+		"front/back jersey glyphs (%s) centered |min_x+max_x|<=0.005m (max=%.5fm), flush +0.008m (err=%.5fm), inside shoulders" % [
+			", ".join(checked_names), max_asym_m, max_surface_err_m
+		]
+	)
 
 	# Verify wingspan delta (-6" vs 0" vs +6") visibly scales arm reach in meters
 	var p_min: PlayerData = key_data.duplicate(true) as PlayerData
@@ -312,7 +377,10 @@ func _test_animations_and_jumpshot_apex() -> void:
 	root.add_child(anim)
 
 	var key_data: PlayerData = RigShowcaseController.build_canonical_showcase_roster()[0]
+	rig.position = Vector3(0.25, 0.0, 0.80)
+	rig.rotation = Vector3(0.0, PI, 0.0)
 	rig.apply_player_data(key_data)
+	anim.set_force_loop(true)
 	anim.bind_rig(rig, ball)
 
 	var canonical_ids: Array[StringName] = ProceduralAnimator.get_all_canonical_clip_ids()
@@ -322,21 +390,72 @@ func _test_animations_and_jumpshot_apex() -> void:
 	_check(all_ids.size() == 19, "ProceduralAnimator provides 16 canonical clips + 3 cutscene gesture variants (total 19)")
 
 	var m: CharacterMeshBuilder.RigMetrics = rig.get_metrics()
+	var glyph_mi: MeshInstance3D = rig.get_glyph_mesh_instance()
+	var glyph_centers: Array[Vector3] = _compute_front_back_glyph_local_centers(glyph_mi.mesh as ArrayMesh)
+	var front_glyph_local: Vector3 = glyph_centers[0]
+	var back_glyph_local: Vector3 = glyph_centers[1]
+	var front_surface_local: Vector3 = Vector3(0.0, front_glyph_local.y, -CharacterMeshBuilder.get_torso_surface_z(m, front_glyph_local.y / m.torso_h))
+	var back_surface_local: Vector3 = Vector3(0.0, back_glyph_local.y, CharacterMeshBuilder.get_torso_surface_z(m, back_glyph_local.y / m.torso_h))
+
 	var all_clips_valid: bool = true
 	var all_segments_intact: bool = true
+	var all_skeleton_locked: bool = true
+	var max_skel_origin_err: float = 0.0
+	var max_skel_basis_err: float = 0.0
+	var max_glyph_surface_dist: float = 0.0
+
 	for clip_id: StringName in all_ids:
 		var clip: AnimClipData = ProceduralAnimator.get_clip(clip_id)
 		if clip == null or not clip.validate().is_empty():
 			all_clips_valid = false
 			continue
 		anim.play(clip_id, 0.0)
-		for step_i: int in range(8):
-			var sample_t: float = clip.duration_sec * float(step_i) / 7.0
+		var sample_times: PackedFloat32Array = PackedFloat32Array([
+			0.0,
+			clip.duration_sec * 0.25,
+			clip.apex_time_sec if clip.apex_time_sec > 0.0 else clip.duration_sec * 0.38,
+			clip.duration_sec * 0.50,
+			clip.duration_sec * 0.75,
+			clip.duration_sec,
+		])
+		for sample_t: float in sample_times:
 			anim.seek(sample_t)
 			if not _verify_limb_segment_lengths(rig, m):
 				all_segments_intact = false
+			# Verify all 16 Skeleton3D bones match Node3D joints (position, rotation, scale)
+			for b_i: int in range(PlayerRig.JOINT_COUNT):
+				var j_xf: Transform3D = rig.get_joint_by_index(b_i).global_transform
+				var b_xf: Transform3D = rig.get_bone_world_transform(b_i)
+				var o_err: float = j_xf.origin.distance_to(b_xf.origin)
+				var bas_err: float = (
+					(j_xf.basis.x - b_xf.basis.x).length()
+					+ (j_xf.basis.y - b_xf.basis.y).length()
+					+ (j_xf.basis.z - b_xf.basis.z).length()
+				)
+				max_skel_origin_err = maxf(max_skel_origin_err, o_err)
+				max_skel_basis_err = maxf(max_skel_basis_err, bas_err)
+				if o_err > 0.002 or bas_err > 0.005:
+					all_skeleton_locked = false
+
+			# Verify front & back jersey glyph centers stay locked <= 0.03m to Skeleton3D spine surface!
+			var spine_bone_xf: Transform3D = rig.get_bone_world_transform(CharacterMeshBuilder.BONE_SPINE)
+			var front_glyph_world: Vector3 = glyph_mi.global_transform * front_glyph_local
+			var back_glyph_world: Vector3 = glyph_mi.global_transform * back_glyph_local
+			var front_surf_world: Vector3 = spine_bone_xf * front_surface_local
+			var back_surf_world: Vector3 = spine_bone_xf * back_surface_local
+			max_glyph_surface_dist = maxf(max_glyph_surface_dist, front_glyph_world.distance_to(front_surf_world))
+			max_glyph_surface_dist = maxf(max_glyph_surface_dist, back_glyph_world.distance_to(back_surf_world))
+
 	_check(all_clips_valid, "all 19 clips pass strict AnimClipData.validate()")
 	_check(all_segments_intact, "zero bone detachment or NaN transforms across all 19 clips")
+	_check(
+		all_skeleton_locked,
+		"all 16 Skeleton3D bones lock 1:1 to Node3D joints across all 19 clips (pos_err=%.5fm, basis_err=%.5f)" % [max_skel_origin_err, max_skel_basis_err]
+	)
+	_check(
+		max_glyph_surface_dist <= 0.03,
+		"front/back jersey glyphs stay locked <= 0.03m to Skeleton3D spine surface across all 16+ clips (max=%.4fm)" % max_glyph_surface_dist
+	)
 
 	# Verify idle has athletic bent knees (not stiff upright T-pose)
 	anim.play(&"idle", 0.0)
@@ -344,6 +463,78 @@ func _test_animations_and_jumpshot_apex() -> void:
 	var knee_l_deg: float = rad_to_deg(rig.get_joint(&"knee_l").rotation.x)
 	var hips_y_idle: float = rig.get_joint(&"hips").position.y
 	_check(knee_l_deg < -25.0 and hips_y_idle < m.hip_y, "idle stance has athletic bent knees (knee_l=%.1f deg, hip_drop=%.3fm)" % [knee_l_deg, hips_y_idle - m.hip_y])
+
+	# Verify block measurably lifts skinned hips bone world Y by >= 0.35m at peak frame!
+	anim.play(&"dunk", 0.0)
+	anim.seek(0.0) # Start from a floor squat clip to prove transition into block unlocks skeleton!
+	anim.play(&"block", 0.0)
+	var blk_clip: AnimClipData = ProceduralAnimator.get_clip(&"block")
+	var block_peak_skel_y: float = -999.0
+	for s_i: int in range(61):
+		var t_b: float = blk_clip.duration_sec * float(s_i) / 60.0
+		anim.seek(t_b)
+		var skel_hips_y: float = rig.get_bone_world_transform(CharacterMeshBuilder.BONE_HIPS).origin.y
+		block_peak_skel_y = maxf(block_peak_skel_y, skel_hips_y)
+	var block_lift_m: float = block_peak_skel_y - m.hip_y
+	_check(
+		block_lift_m >= 0.35,
+		"block lifts skinned Skeleton3D hips bone world Y by >= 0.35m at peak (actual=+%.3fm)" % block_lift_m
+	)
+
+	# Verify IK-lite ball snap is strictly OFF for all non-ball clips
+	var non_ball_clips: Array[StringName] = [
+		&"idle", &"jog", &"sprint", &"block", &"steal", &"celebrate", &"dejected", &"cutscene_gesture"
+	]
+	var ik_disabled_ok: bool = true
+	for nb_id: StringName in non_ball_clips:
+		anim.play(nb_id, 0.0)
+		anim.step(0.05)
+		if ProceduralAnimator.clip_uses_ball_ik(nb_id) or anim.is_ball_ik_enabled() or ball.was_ik_applied_last_update() or ball.visible:
+			ik_disabled_ok = false
+	_check(ik_disabled_ok, "IK-lite ball snap strictly OFF and ball hidden for all 8 non-ball clips")
+
+	# Verify celebrate, dejected, block, steal, cutscene_gesture each animate actively with distinct skinned poses!
+	var focus_clips: Array[StringName] = [&"celebrate", &"dejected", &"block", &"steal", &"cutscene_gesture"]
+	var all_focus_dynamic: bool = true
+	var focus_signatures: Dictionary[StringName, Array] = {}
+	# Capture pass pose first to ensure none of the 5 clips stay stuck in pass!
+	anim.play(&"pass", 0.0)
+	anim.seek(0.32)
+	var pass_sig: Array[Vector3] = _capture_skinned_pose_signature(rig)
+
+	for fc_id: StringName in focus_clips:
+		anim.play(&"pass", 0.0)
+		anim.seek(0.32)
+		anim.play(fc_id, 0.0)
+		var f_clip: AnimClipData = ProceduralAnimator.get_clip(fc_id)
+		var start_sig: Array[Vector3] = _capture_skinned_pose_signature(rig)
+		var max_pose_delta: float = 0.0
+		var peak_sig: Array[Vector3] = start_sig
+		var steps_n: int = maxi(12, int(ceil(f_clip.duration_sec / 0.05)) + 2)
+		for st_i: int in range(steps_n):
+			anim.step(0.05)
+			var cur_sig: Array[Vector3] = _capture_skinned_pose_signature(rig)
+			var d: float = _pose_signature_distance(start_sig, cur_sig)
+			if d > max_pose_delta:
+				max_pose_delta = d
+				peak_sig = cur_sig
+		focus_signatures[fc_id] = peak_sig
+		if max_pose_delta < 0.12 or _pose_signature_distance(pass_sig, peak_sig) < 0.25:
+			all_focus_dynamic = false
+	var all_focus_distinct: bool = true
+	var min_pair_dist: float = 999.0
+	for i_a: int in range(focus_clips.size()):
+		for i_b: int in range(i_a + 1, focus_clips.size()):
+			var sig_a: Array[Vector3] = focus_signatures[focus_clips[i_a]] as Array[Vector3]
+			var sig_b: Array[Vector3] = focus_signatures[focus_clips[i_b]] as Array[Vector3]
+			var pair_d: float = _pose_signature_distance(sig_a, sig_b)
+			min_pair_dist = minf(min_pair_dist, pair_d)
+			if pair_d < 0.25:
+				all_focus_distinct = false
+	_check(
+		all_focus_dynamic and all_focus_distinct,
+		"celebrate/dejected/block/steal/cutscene_gesture animate dynamically with distinct skinned poses (min_pair_delta=%.3fm)" % min_pair_dist
+	)
 
 	# Verify jump_shot reaches peak hips Y at 0.55s (+/- 0.02s)
 	anim.play(&"jump_shot", 0.0)
@@ -376,6 +567,47 @@ func _test_animations_and_jumpshot_apex() -> void:
 	anim.free()
 	ball.free()
 	rig.free()
+
+
+func _compute_front_back_glyph_local_centers(mesh: ArrayMesh) -> Array[Vector3]:
+	var arrays: Array = mesh.surface_get_arrays(0)
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array
+	var f_min: Vector3 = Vector3(INF, INF, INF)
+	var f_max: Vector3 = Vector3(-INF, -INF, -INF)
+	var b_min: Vector3 = Vector3(INF, INF, INF)
+	var b_max: Vector3 = Vector3(-INF, -INF, -INF)
+	for v: Vector3 in verts:
+		if v.z < 0.0:
+			f_min = f_min.min(v)
+			f_max = f_max.max(v)
+		else:
+			b_min = b_min.min(v)
+			b_max = b_max.max(v)
+	return [(f_min + f_max) * 0.5, (b_min + b_max) * 0.5]
+
+
+func _capture_skinned_pose_signature(rig: PlayerRig) -> Array[Vector3]:
+	var bones: PackedInt32Array = PackedInt32Array([
+		CharacterMeshBuilder.BONE_HIPS,
+		CharacterMeshBuilder.BONE_SPINE,
+		CharacterMeshBuilder.BONE_HEAD,
+		CharacterMeshBuilder.BONE_ELBOW_L,
+		CharacterMeshBuilder.BONE_WRIST_L,
+		CharacterMeshBuilder.BONE_ELBOW_R,
+		CharacterMeshBuilder.BONE_WRIST_R,
+	])
+	var sig: Array[Vector3] = []
+	for b_idx: int in bones:
+		sig.append(rig.get_bone_world_transform(b_idx).origin)
+	return sig
+
+
+func _pose_signature_distance(sig_a: Array[Vector3], sig_b: Array[Vector3]) -> float:
+	var count: int = mini(sig_a.size(), sig_b.size())
+	var max_d: float = 0.0
+	for i: int in range(count):
+		max_d = maxf(max_d, sig_a[i].distance_to(sig_b[i]))
+	return max_d
 
 
 func _verify_limb_segment_lengths(rig: PlayerRig, m: CharacterMeshBuilder.RigMetrics) -> bool:

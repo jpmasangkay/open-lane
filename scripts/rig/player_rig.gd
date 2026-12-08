@@ -9,6 +9,7 @@ const MAX_DRAW_CALLS_PER_PLAYER: int = 4
 
 var _skeleton: Skeleton3D = null
 var _body_mesh_instance: MeshInstance3D = null
+var _spine_attachment: BoneAttachment3D = null
 var _glyph_mesh_instance: MeshInstance3D = null
 var _contact_shadow_instance: MeshInstance3D = null
 var _joints_root: Node3D = null
@@ -74,11 +75,19 @@ func apply_player_data(player: PlayerData, team: TeamData = null) -> void:
 func sync_skeleton_from_joints() -> void:
 	if not _initialized or _skeleton == null:
 		return
+	assert(_joint_nodes.size() == JOINT_COUNT, "PlayerRig must maintain exactly %d joints" % JOINT_COUNT)
+	if _skeleton.get_bone_count() != JOINT_COUNT:
+		return
+
 	for i: int in range(JOINT_COUNT):
 		var joint: Node3D = _joint_nodes[i]
 		_skeleton.set_bone_pose_position(i, joint.position)
 		_skeleton.set_bone_pose_rotation(i, joint.quaternion)
 		_skeleton.set_bone_pose_scale(i, joint.scale)
+
+	_skeleton.force_update_all_bone_transforms()
+	if _spine_attachment != null:
+		_spine_attachment.on_skeleton_update()
 
 	# Keep grounded contact shadow right beneath hips XZ on court surface Y = 0.008
 	if _contact_shadow_instance != null and _metrics != null:
@@ -135,6 +144,28 @@ func get_team_data() -> TeamData:
 
 func get_body_triangle_count() -> int:
 	return _body_triangle_count
+
+
+func get_skeleton() -> Skeleton3D:
+	_ensure_initialized()
+	return _skeleton
+
+
+func get_spine_attachment() -> BoneAttachment3D:
+	_ensure_initialized()
+	return _spine_attachment
+
+
+func get_glyph_mesh_instance() -> MeshInstance3D:
+	_ensure_initialized()
+	return _glyph_mesh_instance
+
+
+func get_bone_world_transform(bone_idx: int) -> Transform3D:
+	_ensure_initialized()
+	assert(bone_idx >= 0 and bone_idx < JOINT_COUNT, "Bone index out of bounds: %d" % bone_idx)
+	var base_xf: Transform3D = _skeleton.global_transform if is_inside_tree() else _skeleton.transform
+	return base_xf * _skeleton.get_bone_global_pose(bone_idx)
 
 
 func get_estimated_draw_calls() -> int:
@@ -245,8 +276,20 @@ func _ensure_initialized() -> void:
 	_body_mesh_instance.name = "CharacterBodyMesh"
 	_body_mesh_instance.material_override = _body_mat
 	_body_mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	_body_mesh_instance.extra_cull_margin = 1.25
 	_skeleton.add_child(_body_mesh_instance)
 	_body_mesh_instance.skeleton = NodePath("..")
+
+	# 1b) Single BoneAttachment3D locked directly to Skeleton3D 'spine' bone for jersey glyphs
+	_spine_attachment = BoneAttachment3D.new()
+	_spine_attachment.name = "SpineGlyphAttachment"
+	_skeleton.add_child(_spine_attachment)
+
+	_glyph_mesh_instance = MeshInstance3D.new()
+	_glyph_mesh_instance.name = "JerseyGlyphsMesh"
+	_glyph_mesh_instance.material_override = _glyph_mat
+	_glyph_mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_spine_attachment.add_child(_glyph_mesh_instance)
 
 	# 2) Grounded subtle contact shadow disc under feet
 	_contact_shadow_instance = MeshInstance3D.new()
@@ -279,13 +322,6 @@ func _ensure_initialized() -> void:
 		_joint_by_name[StringName(j_name)] = j_node
 		_joint_rest_positions[i] = Vector3.ZERO
 
-	# 4) 5x7 jersey glyph strip attached directly to spine joint so it moves 1:1 with torso
-	_glyph_mesh_instance = MeshInstance3D.new()
-	_glyph_mesh_instance.name = "JerseyGlyphsMesh"
-	_glyph_mesh_instance.material_override = _glyph_mat
-	_glyph_mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_joint_nodes[CharacterMeshBuilder.BONE_SPINE].add_child(_glyph_mesh_instance)
-
 
 func _rebuild_skeleton_and_skin(m: CharacterMeshBuilder.RigMetrics) -> void:
 	_skeleton.clear_bones()
@@ -296,6 +332,11 @@ func _rebuild_skeleton_and_skin(m: CharacterMeshBuilder.RigMetrics) -> void:
 			_skeleton.set_bone_parent(i, parents[i])
 		_skeleton.set_bone_rest(i, Transform3D(Basis.IDENTITY, m.joint_rest_locals[i]))
 	_skeleton.reset_bone_poses()
+	_skeleton.force_update_all_bone_transforms()
+	if _spine_attachment != null:
+		_spine_attachment.bone_name = BodyTypeData.JOINT_NAMES[CharacterMeshBuilder.BONE_SPINE]
+		_spine_attachment.bone_idx = CharacterMeshBuilder.BONE_SPINE
+		_spine_attachment.on_skeleton_update()
 
 
 func _build_skin(m: CharacterMeshBuilder.RigMetrics) -> Skin:

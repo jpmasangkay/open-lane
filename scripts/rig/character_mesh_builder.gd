@@ -24,6 +24,12 @@ const BONE_KNEE_R: int = 14
 const BONE_ANKLE_R: int = 15
 
 const MAX_TRIANGLES: int = 8000
+const TORSO_BEVEL_RATIO: float = 0.22
+const TORSO_WAIST_DEPTH_RATIO: float = 0.88
+const JERSEY_GLYPH_SURFACE_OFFSET_M: float = 0.008
+const FRONT_NUMBER_HEIGHT_FRAC: float = 0.50
+const BACK_NUMBER_HEIGHT_FRAC: float = 0.43
+const BACK_NAME_HEIGHT_FRAC: float = 0.74
 
 var _st: SurfaceTool = SurfaceTool.new()
 var _triangle_count: int = 0
@@ -192,11 +198,31 @@ func get_triangle_count() -> int:
 	return _triangle_count
 
 
+static func get_torso_surface_z(m: RigMetrics, height_fraction: float) -> float:
+	assert(m != null, "CharacterMeshBuilder.get_torso_surface_z requires RigMetrics")
+	var f: float = clampf(height_fraction, 0.0, 1.0)
+	return m.torso_depth * 0.5 * lerpf(TORSO_WAIST_DEPTH_RATIO, 1.0, f)
+
+
+static func get_torso_flat_width(m: RigMetrics, height_fraction: float) -> float:
+	assert(m != null, "CharacterMeshBuilder.get_torso_flat_width requires RigMetrics")
+	var f: float = clampf(height_fraction, 0.0, 1.0)
+	var width_at_y: float = lerpf(m.waist_width, m.chest_width, f)
+	return width_at_y * (1.0 - TORSO_BEVEL_RATIO)
+
+
+static func get_torso_slope_rad(m: RigMetrics) -> float:
+	assert(m != null, "CharacterMeshBuilder.get_torso_slope_rad requires RigMetrics")
+	var half_depth_delta: float = m.torso_depth * 0.5 * (1.0 - TORSO_WAIST_DEPTH_RATIO)
+	return atan2(half_depth_delta, maxf(m.torso_h, 0.01))
+
+
 static func build_jersey_glyph_mesh(
 	player: PlayerData,
 	team: TeamData,
 	m: RigMetrics
 ) -> ArrayMesh:
+	assert(player != null and m != null, "CharacterMeshBuilder.build_jersey_glyph_mesh requires player and metrics")
 	var mb: MeshBuilder = MeshBuilder.new()
 	mb.begin()
 
@@ -213,59 +239,73 @@ static func build_jersey_glyph_mesh(
 
 	var back_name: String = _extract_jersey_last_name(player)
 
-	# Local to spine joint! Torso extends from y=0 to y=m.torso_h, facing -Z (front) and +Z (back)
-	var chest_half_d: float = m.torso_depth * 0.505
-	var front_y: float = m.torso_h * 0.49
-	var back_num_y: float = m.torso_h * 0.42
-	var back_name_y: float = m.torso_h * 0.77
-	var max_chest_w: float = m.chest_width * 0.76
+	# Local to Skeleton3D 'spine' bone! Torso extends from y=0 to y=m.torso_h, facing -Z (front) and +Z (back).
+	# Tilt transforms by exact tapered prism slope so every pixel sits flush at torso_surface_z + 0.008m.
+	var slope_rad: float = get_torso_slope_rad(m)
+	var back_basis: Basis = Basis(Vector3.RIGHT, slope_rad)
+	var front_basis: Basis = Basis(Vector3.UP, PI) * Basis(Vector3.RIGHT, slope_rad)
 
-	# 1) Front jersey number (facing -Z: rotate Y by PI so glyph +Z faces -Z)
+	var front_char_h: float = m.torso_h * 0.29
+	var front_y: float = m.torso_h * FRONT_NUMBER_HEIGHT_FRAC
+	var front_surf_z: float = get_torso_surface_z(m, FRONT_NUMBER_HEIGHT_FRAC)
+	var front_max_w: float = get_torso_flat_width(m, FRONT_NUMBER_HEIGHT_FRAC - 0.145) * 0.78
+
+	var back_num_char_h: float = m.torso_h * 0.30
+	var back_num_y: float = m.torso_h * BACK_NUMBER_HEIGHT_FRAC
+	var back_num_surf_z: float = get_torso_surface_z(m, BACK_NUMBER_HEIGHT_FRAC)
+	var back_num_max_w: float = get_torso_flat_width(m, BACK_NUMBER_HEIGHT_FRAC - 0.15) * 0.80
+
+	var back_name_char_h: float = m.torso_h * 0.145
+	var back_name_y: float = m.torso_h * BACK_NAME_HEIGHT_FRAC
+	var back_name_surf_z: float = get_torso_surface_z(m, BACK_NAME_HEIGHT_FRAC)
+	var back_name_max_w: float = get_torso_flat_width(m, BACK_NAME_HEIGHT_FRAC - 0.0725) * 0.88
+
+	# 1) Front jersey number (centered on X=0, rotated 180 deg around Y to face -Z, flush +0.008m)
 	var front_xf: Transform3D = Transform3D(
-		Basis(Vector3.UP, PI),
-		Vector3(0.0, front_y, -chest_half_d)
+		front_basis,
+		Vector3(0.0, front_y, -front_surf_z)
 	)
 	GlyphMeshBuilder.append_text_to_builder(
 		mb,
 		number_text,
 		front_xf,
-		m.torso_h * 0.31,
+		front_char_h,
 		glyph_color,
 		true,
-		0.014,
-		max_chest_w * 0.72
+		JERSEY_GLYPH_SURFACE_OFFSET_M,
+		front_max_w
 	)
 
-	# 2) Back jersey number (facing +Z directly!)
+	# 2) Back jersey number (centered on X=0, facing +Z, flush +0.008m)
 	var back_num_xf: Transform3D = Transform3D(
-		Basis.IDENTITY,
-		Vector3(0.0, back_num_y, chest_half_d)
+		back_basis,
+		Vector3(0.0, back_num_y, back_num_surf_z)
 	)
 	GlyphMeshBuilder.append_text_to_builder(
 		mb,
 		number_text,
 		back_num_xf,
-		m.torso_h * 0.34,
+		back_num_char_h,
 		glyph_color,
 		true,
-		0.014,
-		max_chest_w * 0.78
+		JERSEY_GLYPH_SURFACE_OFFSET_M,
+		back_num_max_w
 	)
 
-	# 3) Back last name (above back number, auto-compressed cleanly if long like LINDQVIST)
+	# 3) Back last name (centered on X=0 above back number, strictly inside flat torso shoulder width)
 	var back_name_xf: Transform3D = Transform3D(
-		Basis.IDENTITY,
-		Vector3(0.0, back_name_y, chest_half_d)
+		back_basis,
+		Vector3(0.0, back_name_y, back_name_surf_z)
 	)
 	GlyphMeshBuilder.append_text_to_builder(
 		mb,
 		back_name,
 		back_name_xf,
-		m.torso_h * 0.165,
+		back_name_char_h,
 		glyph_color,
 		true,
-		0.014,
-		max_chest_w * 0.98
+		JERSEY_GLYPH_SURFACE_OFFSET_M,
+		back_name_max_w
 	)
 
 	return mb.commit()
@@ -296,12 +336,12 @@ func _build_torso_and_jersey(m: RigMetrics, primary: Color, trim: Color) -> void
 	_add_tapered_prism(
 		BONE_SPINE,
 		torso_center,
-		Vector2(m.waist_width, m.torso_depth * 0.88),
+		Vector2(m.waist_width, m.torso_depth * TORSO_WAIST_DEPTH_RATIO),
 		Vector2(m.chest_width, m.torso_depth),
 		m.torso_h,
 		primary,
 		0.84,
-		0.22
+		TORSO_BEVEL_RATIO
 	)
 
 	# Jersey collar V-trim, back collar, side panels & shoulder straps (surface details -> suppress inner outline)

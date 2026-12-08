@@ -152,7 +152,8 @@ func play_clip(clip_id: StringName) -> void:
 	if found >= 0:
 		_clip_idx = found
 	if not _animators.is_empty():
-		_animators[0].play(clip_id)
+		_animators[0].set_force_loop(true)
+		_animators[0].play(clip_id, 0.08)
 
 
 func flip_hero_front_back(snap: bool = false) -> bool:
@@ -387,6 +388,7 @@ func _ensure_initialized() -> void:
 
 		var anim: ProceduralAnimator = ProceduralAnimator.new()
 		anim.name = "Animator_%d" % i
+		anim.set_force_loop(true)
 		add_child(anim)
 		anim.bind_rig(rig, _ball_rig if i == 0 else null)
 		_animators[i] = anim

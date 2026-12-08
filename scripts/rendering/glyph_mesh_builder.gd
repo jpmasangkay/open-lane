@@ -115,12 +115,36 @@ static func append_text_to_builder(
 	var cell_h: float = char_height / float(GLYPH_HEIGHT)
 	var cell_w: float = cell_h
 	var total_cells: int = char_count * GLYPH_WIDTH + (char_count - 1) * CHAR_SPACING_CELLS
-	var total_w: float = float(total_cells) * cell_w
+
+	# Measure exact lit pixel horizontal bounds so centered text is mathematically symmetric around X = 0.0
+	var min_lit_cell: int = total_cells
+	var max_lit_cell_excl: int = 0
+	for char_idx: int in range(char_count):
+		var ch_measure: String = sanitized.substr(char_idx, 1)
+		var rows_measure: PackedInt32Array = get_glyph_rows(ch_measure)
+		var base_cell: int = char_idx * (GLYPH_WIDTH + CHAR_SPACING_CELLS)
+		for r_m: int in range(GLYPH_HEIGHT):
+			var row_bits_m: int = rows_measure[r_m]
+			if row_bits_m == 0:
+				continue
+			for c_m: int in range(GLYPH_WIDTH):
+				if _is_bit_set(row_bits_m, c_m):
+					min_lit_cell = mini(min_lit_cell, base_cell + c_m)
+					max_lit_cell_excl = maxi(max_lit_cell_excl, base_cell + c_m + 1)
+
+	var has_lit_pixels: bool = max_lit_cell_excl > min_lit_cell
+	var active_cells: int = (max_lit_cell_excl - min_lit_cell) if has_lit_pixels else total_cells
+	var total_w: float = float(active_cells) * cell_w
 	if max_width > 0.0 and total_w > max_width:
-		cell_w = max_width / float(total_cells)
+		cell_w = max_width / float(active_cells)
 		total_w = max_width
 
-	var start_x: float = -total_w * 0.5 if align_center else 0.0
+	var start_x: float = 0.0
+	if align_center:
+		if has_lit_pixels:
+			start_x = -0.5 * float(min_lit_cell + max_lit_cell_excl) * cell_w
+		else:
+			start_x = -0.5 * float(total_cells) * cell_w
 	var top_y: float = char_height * 0.5
 	var outward_n: Vector3 = (xform.basis.orthonormalized() * Vector3.BACK).normalized()
 	var quad_count: int = 0
