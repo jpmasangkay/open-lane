@@ -9,14 +9,18 @@ const COLOR_INK: Color = Color("#131720")
 const COLOR_INK_ELEVATED: Color = Color("#1C2331")
 const COLOR_INK_MUTED: Color = Color("#2C3548")
 const COLOR_CHALK: Color = Color("#F4F1EA")
-const COLOR_CHALK_ALT: Color = Color("#E6E0D3")
-const COLOR_CHALK_HOVER: Color = Color("#DCD5C6")
+const COLOR_CHALK_ALT: Color = Color("#E8E3D8")
+const COLOR_CHALK_HOVER: Color = Color("#DFD9CC")
+const COLOR_CHALK_BORDER: Color = Color("#C9C2B4")
+const COLOR_CHALK_DISABLED: Color = Color("#EFECE4")
+const COLOR_CHALK_FOCUS_LIFT: Color = Color("#F8F5EE")
 const COLOR_CHALK_RULE: Color = Color("#C4BCB0")
 const COLOR_INPUT_BG: Color = Color("#FCFBF8")
 const COLOR_BORDER_INK: Color = Color("#0B0E14")
 
 const COLOR_TEXT_DARK: Color = Color("#131720")
 const COLOR_TEXT_MUTED_DARK: Color = Color("#4B5468")
+const COLOR_TEXT_DISABLED_DARK: Color = Color("#9A9489")
 const COLOR_TEXT_LIGHT: Color = Color("#F4F1EA")
 const COLOR_TEXT_MUTED_LIGHT: Color = Color("#A5AEC2")
 
@@ -94,7 +98,7 @@ static func make_card_ink(accent: Color, left_accent_bar: bool = true) -> StyleB
 
 
 static func make_inset_chalk() -> StyleBoxFlat:
-	return make_box(COLOR_CHALK_ALT, COLOR_BORDER_INK, BORDER_THICK, CORNER_SHARP, 10, 8)
+	return make_box(COLOR_CHALK_DISABLED, COLOR_CHALK_BORDER, 1, CORNER_SHARP, 10, 8)
 
 
 static func make_header_bar(accent: Color) -> StyleBoxFlat:
@@ -113,11 +117,14 @@ static func build_theme(accent: Color) -> Theme:
 	theme.set_color("font_color", "Label", COLOR_TEXT_DARK)
 	theme.set_font_size("font_size", "Label", 14)
 
-	var btn_normal: StyleBoxFlat = make_box(COLOR_CHALK_ALT, COLOR_BORDER_INK, BORDER_THICK, CORNER_TIGHT, 10, 6)
-	var btn_hover: StyleBoxFlat = make_box(COLOR_CHALK_HOVER, COLOR_BORDER_INK, BORDER_THICK, CORNER_TIGHT, 10, 6)
-	var btn_focus: StyleBoxFlat = make_box(panel_accent, COLOR_BORDER_INK, FOCUS_BORDER, CORNER_TIGHT, 10, 6)
-	var btn_pressed: StyleBoxFlat = make_box(COLOR_INK, panel_accent, BORDER_THICK, CORNER_TIGHT, 10, 6)
-	var btn_disabled: StyleBoxFlat = make_box(Color("#DDD8CE"), COLOR_CHALK_RULE, BORDER_THICK, CORNER_TIGHT, 10, 6)
+	var btn_normal: StyleBoxFlat = make_box(COLOR_CHALK_ALT, COLOR_CHALK_BORDER, 1, CORNER_SHARP, 10, 6)
+	var btn_hover: StyleBoxFlat = make_box(COLOR_CHALK_HOVER, Color("#AEA799"), 1, CORNER_SHARP, 10, 6)
+	var btn_focus: StyleBoxFlat = make_box(COLOR_CHALK_FOCUS_LIFT, COLOR_CHALK_BORDER, 1, CORNER_SHARP, 10, 6)
+	btn_focus.border_width_bottom = 3
+	btn_focus.border_color = panel_accent
+	var btn_pressed: StyleBoxFlat = make_box(COLOR_INK, panel_accent, 1, CORNER_SHARP, 10, 6)
+	btn_pressed.border_width_left = 5
+	var btn_disabled: StyleBoxFlat = make_box(COLOR_CHALK_DISABLED, Color("#DCD6C9"), 1, CORNER_SHARP, 10, 6)
 
 	theme.set_stylebox("normal", "Button", btn_normal)
 	theme.set_stylebox("hover", "Button", btn_hover)
@@ -126,14 +133,14 @@ static func build_theme(accent: Color) -> Theme:
 	theme.set_stylebox("disabled", "Button", btn_disabled)
 	theme.set_color("font_color", "Button", COLOR_TEXT_DARK)
 	theme.set_color("font_hover_color", "Button", COLOR_TEXT_DARK)
-	theme.set_color("font_focus_color", "Button", contrast_text_for(panel_accent))
+	theme.set_color("font_focus_color", "Button", COLOR_TEXT_DARK)
 	theme.set_color("font_pressed_color", "Button", COLOR_TEXT_LIGHT)
-	theme.set_color("font_disabled_color", "Button", COLOR_TEXT_MUTED_DARK)
+	theme.set_color("font_disabled_color", "Button", COLOR_TEXT_DISABLED_DARK)
 	theme.set_font_size("font_size", "Button", 13)
 
-	var edit_normal: StyleBoxFlat = make_box(COLOR_INPUT_BG, COLOR_BORDER_INK, BORDER_THICK, CORNER_SHARP, 10, 6)
+	var edit_normal: StyleBoxFlat = make_box(COLOR_INPUT_BG, Color("#AEA799"), 1, CORNER_SHARP, 10, 6)
 	var edit_focus: StyleBoxFlat = make_box(COLOR_INPUT_BG, panel_accent, BORDER_THICK, CORNER_SHARP, 10, 6)
-	edit_focus.border_width_left = 5
+	edit_focus.border_width_left = 4
 	theme.set_stylebox("normal", "LineEdit", edit_normal)
 	theme.set_stylebox("focus", "LineEdit", edit_focus)
 	theme.set_color("font_color", "LineEdit", COLOR_TEXT_DARK)
@@ -155,40 +162,50 @@ static func style_button_chalk(btn: Button, selected: bool, accent: Color, pad_h
 	assert(btn != null, "BroadcastTheme.style_button_chalk requires non-null Button")
 	var ui_accent: Color = ensure_visible_accent(accent)
 
+	# Selected = deep broadcast ink fill + crisp 5px left accent bar.
+	# Unselected = flat warm-stone (#E8E3D8) + subtle 1px muted border (#C9C2B4).
+	# Focused = subtle bottom accent underline only (never reads as a second active selection).
 	var normal: StyleBoxFlat = make_box(
 		COLOR_INK if selected else COLOR_CHALK_ALT,
-		COLOR_BORDER_INK,
-		BORDER_THICK,
+		ui_accent if selected else COLOR_CHALK_BORDER,
+		0 if selected else 1,
 		CORNER_SHARP,
 		pad_h,
 		4
 	)
 	if selected:
-		normal.border_width_bottom = 4
-		normal.border_color = ui_accent
+		normal.border_width_left = 5
 
 	var hover: StyleBoxFlat = make_box(
 		COLOR_INK_ELEVATED if selected else COLOR_CHALK_HOVER,
-		ui_accent if selected else COLOR_BORDER_INK,
-		BORDER_THICK,
+		ui_accent if selected else Color("#AEA799"),
+		0 if selected else 1,
 		CORNER_SHARP,
 		pad_h,
 		4
 	)
 	if selected:
-		hover.border_width_bottom = 4
+		hover.border_width_left = 5
 
-	# Clear distinction: Selected = deep ink fill; Focused = thick 4px accent frame + high-contrast lift
 	var focus: StyleBoxFlat = make_box(
-		COLOR_INK if selected else COLOR_INPUT_BG,
-		ui_accent,
-		FOCUS_BORDER,
+		COLOR_INK if selected else COLOR_CHALK_FOCUS_LIFT,
+		COLOR_CHALK if selected else ui_accent,
+		0 if selected else 1,
 		CORNER_SHARP,
 		pad_h,
 		4
 	)
-	var pressed: StyleBoxFlat = make_box(COLOR_INK, ui_accent, BORDER_THICK, CORNER_SHARP, pad_h, 4)
-	var disabled: StyleBoxFlat = make_box(Color("#DDD8CD"), COLOR_CHALK_RULE, BORDER_THICK, CORNER_SHARP, pad_h, 4)
+	if selected:
+		focus.border_width_left = 5
+		focus.border_width_bottom = 3
+		focus.border_color = COLOR_CHALK
+	else:
+		focus.border_width_bottom = 3
+		focus.border_color = ui_accent
+
+	var pressed: StyleBoxFlat = make_box(COLOR_INK, ui_accent, 0, CORNER_SHARP, pad_h, 4)
+	pressed.border_width_left = 5
+	var disabled: StyleBoxFlat = make_box(COLOR_CHALK_DISABLED, Color("#DCD6C9"), 1, CORNER_SHARP, pad_h, 4)
 
 	btn.add_theme_stylebox_override("normal", normal)
 	btn.add_theme_stylebox_override("hover", hover)
@@ -201,7 +218,7 @@ static func style_button_chalk(btn: Button, selected: bool, accent: Color, pad_h
 	btn.add_theme_color_override("font_hover_color", normal_txt)
 	btn.add_theme_color_override("font_focus_color", normal_txt)
 	btn.add_theme_color_override("font_pressed_color", COLOR_TEXT_LIGHT)
-	btn.add_theme_color_override("font_disabled_color", Color("#8A857B"))
+	btn.add_theme_color_override("font_disabled_color", COLOR_TEXT_DISABLED_DARK)
 
 
 static func style_button_cta(btn: Button, accent: Color, pad_h: int = 14) -> void:
@@ -273,9 +290,9 @@ static func style_button_dark(btn: Button, selected: bool, accent: Color, pad_h:
 static func style_line_edit(edit: LineEdit, accent: Color) -> void:
 	assert(edit != null, "BroadcastTheme.style_line_edit requires non-null LineEdit")
 	var ui_accent: Color = ensure_visible_accent(accent)
-	var normal: StyleBoxFlat = make_box(COLOR_INPUT_BG, COLOR_BORDER_INK, BORDER_THICK, CORNER_SHARP, 10, 6)
+	var normal: StyleBoxFlat = make_box(COLOR_INPUT_BG, Color("#AEA799"), 1, CORNER_SHARP, 10, 6)
 	var focus: StyleBoxFlat = make_box(COLOR_INPUT_BG, ui_accent, BORDER_THICK, CORNER_SHARP, 10, 6)
-	focus.border_width_left = 5
+	focus.border_width_left = 4
 	edit.add_theme_stylebox_override("normal", normal)
 	edit.add_theme_stylebox_override("focus", focus)
 	edit.add_theme_color_override("font_color", COLOR_TEXT_DARK)

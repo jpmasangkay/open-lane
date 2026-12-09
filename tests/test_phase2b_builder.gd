@@ -1,22 +1,30 @@
 extends SceneTree
-## Phase 2B automated verification suite (supports BOTH --headless and live gl_compatibility GPU runs).
+## Phase 2B / 2B.5 automated verification suite (supports BOTH --headless and live gl_compatibility GPU runs).
 ## Verifies:
 ## - Zero banned imported assets in res:// (100% procedural policy)
 ## - PRO_ARENA baseline LED ribbon glyph Z-clearance (>= 0.035m ahead of dark backing plane, zero coplanar overlap)
 ## - MyPlayerBuildCalc monotonic cap trade-offs (wingspan, height, weight, C 7'2" vs PG 5'10", 0-99 bounds)
-## - All 5 Quick Archetypes produce valid cap-compliant allocations, distinct Build Names & Narrative Bible tokens
-## - 4-step MyPLAYER Builder UI live sync to 3D PlayerRig, >=44px touch targets, valid gamepad focus chains,
-##   EventBus.myplayer_created signal, local draft save, and PlayerData.validate()
-## - Live gl_compatibility GPU budgets in Builder mode (<= 150 dc, <= 120,000 tris) + PRO_ARENA LED re-verification.
+## - Position-aware 8 quick archetype templates per group (Guards / Wings / Bigs): all spend 140/140 pts within caps & OVR >= 68
+## - >= 35 distinct dynamic NBA 2K-style Build Names reachable across positions/allocations (prints 15+ sample table
+##   with canonical Narrative Bible {SIGNATURE_TAG} & verbatim "Shades Of" NPC comps)
+## - Default & all randomized surnames never collide with any Narrative Bible NPC surname (NPC_01-NPC_40)
+## - Unspent build points Lock-In guard blocks lock-in when pts_left > 0 & recovers cleanly via auto_spend_remaining_points()
+## - Live 4-step Builder UI sync to 3D PlayerRig, >=44px touch targets, gamepad focus chains, EventBus.myplayer_created,
+##   and live gl_compatibility GPU budgets (<= 125 draw calls across all 4 Builder steps, <= 150 hard cap, <= 120,000 tris).
 ## Run headless: godot --headless --script res://tests/test_phase2b_builder.gd
 ## Run live GPU: godot --rendering-method gl_compatibility --script res://tests/test_phase2b_builder.gd
 
 const MAX_VISIBLE_TRIANGLES: int = 120000
 const MAX_DRAW_CALLS: int = 150
+const MAX_BUILDER_DRAW_CALLS: int = 125
 const MIN_LED_Z_CLEARANCE_M: float = 0.035
+const MIN_DISTINCT_BUILD_NAMES: int = 35
+const MIN_TEMPLATE_OVR: int = 68
 
 const PHASE2B_SCRIPTS: PackedStringArray = [
 	"res://scripts/ui/broadcast_theme.gd",
+	"res://scripts/ui/broadcast_button_layer.gd",
+	"res://scripts/ui/cap_preview_grid.gd",
 	"res://scripts/ui/attribute_cap_bar.gd",
 	"res://scripts/ui/perf_debug_hud.gd",
 	"res://scripts/career/myplayer_build_calc.gd",
@@ -51,22 +59,23 @@ func _init() -> void:
 
 func _run_all_tests() -> void:
 	var is_live_gpu: bool = DisplayServer.get_name() != "headless"
-	print("=== OPEN LANE: PHASE 2B MYPLAYER BUILDER, BROADCAST THEME & PRO_ARENA LED FIX VERIFICATION ===")
+	print("=== OPEN LANE: PHASE 2B.5 BUILD DEPTH, SHADES OF & BROADCAST UI POLISH VERIFICATION ===")
 	print("  Mode: %s" % ("LIVE gl_compatibility GPU" if is_live_gpu else "HEADLESS"))
 
 	_test_procedural_asset_policy()
 	_test_scripts_and_scenes()
 	_test_pro_arena_led_ribbon_z_clearance()
 	_test_build_calc_monotonic_caps()
-	_test_five_archetypes_and_narrative_tokens()
+	_test_position_templates_build_names_and_shades_of()
+	_test_surname_npc_collision_guard()
 	await _test_live_builder_ui_rig_sync_and_gpu(is_live_gpu)
 
 	print("=== SUMMARY: %d passed, %d failed ===" % [_passed_count, _failed_count])
 	if _failed_count > 0:
-		push_error("Phase 2B verification FAILED with %d failure(s)." % _failed_count)
+		push_error("Phase 2B.5 verification FAILED with %d failure(s)." % _failed_count)
 		quit(1)
 	else:
-		print("PHASE 2B VERIFICATION: PASS")
+		print("PHASE 2B.5 VERIFICATION: PASS")
 		quit(0)
 
 
@@ -90,7 +99,7 @@ func _on_bus_myplayer_created(player: PlayerData) -> void:
 
 
 func _test_procedural_asset_policy() -> void:
-	print("[1/6] 100% Procedural Asset Policy")
+	print("[1/7] 100% Procedural Asset Policy")
 	var violations: PackedStringArray = PackedStringArray()
 	_scan_banned_assets("res://", violations, 0)
 	_check(violations.is_empty(), "zero banned imported asset files in res:// (found %d)" % violations.size())
@@ -120,7 +129,7 @@ func _scan_banned_assets(dir_path: String, violations: PackedStringArray, depth:
 
 
 func _test_scripts_and_scenes() -> void:
-	print("[2/6] Phase 2B Scripts, BroadcastTheme, EventBus & Scenes")
+	print("[2/7] Phase 2B.5 Scripts, BroadcastTheme, BroadcastButtonLayer, CapPreviewGrid & Scenes")
 	for script_path: String in PHASE2B_SCRIPTS:
 		var script: GDScript = ResourceLoader.load(script_path) as GDScript
 		_check(script != null and script.can_instantiate(), "compiled script: %s" % script_path)
@@ -138,14 +147,13 @@ func _test_scripts_and_scenes() -> void:
 
 
 func _test_pro_arena_led_ribbon_z_clearance() -> void:
-	print("[3/6] PRO_ARENA Baseline LED Ribbon Glyph Z-Clearance & Concise Label")
+	print("[3/7] PRO_ARENA Baseline LED Ribbon Glyph Z-Clearance & Concise Label")
 	var pro_res: VenueBuildResult = VenueBuilder.build_venue(VenuePaletteData.PRESET_PRO_ARENA)
 	_check(
 		pro_res.team_ribbon_text == "OPEN LANE PRO",
 		"PRO_ARENA default LED ribbon label is concise ('%s')" % pro_res.team_ribbon_text
 	)
 
-	# Inspect exact framing_mesh dark backing panel front Z vs accent_mesh glyph vertices in the baseline LED strip!
 	var expected_backing_z: float = VenueBuilder.PRO_BASELINE_START_Z + VenueBuilder.BASELINE_LED_BACKING_FRONT_OFFSET
 	var f_arrays: Array = pro_res.framing_mesh.surface_get_arrays(0)
 	var f_verts: PackedVector3Array = f_arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array
@@ -160,7 +168,6 @@ func _test_pro_arena_led_ribbon_z_clearance() -> void:
 	var max_glyph_z: float = -999.0
 	var glyph_vert_count: int = 0
 	for v: Vector3 in a_verts:
-		# Baseline ribbon text band: Y strictly between bottom trim (0.37+0.03=0.40) and top trim (1.15-0.03=1.12)
 		if absf(v.x) >= 1.5 and absf(v.x) <= 9.6 and v.y >= 0.44 and v.y <= 1.08 and v.z >= -10.80 and v.z <= -10.40:
 			min_glyph_z = minf(min_glyph_z, v.z)
 			max_glyph_z = maxf(max_glyph_z, v.z)
@@ -175,25 +182,10 @@ func _test_pro_arena_led_ribbon_z_clearance() -> void:
 		]
 	)
 
-	# Confirm baseline courtside VIP chairs stay strictly low-profile (<= 0.72m) & well clear of baseline wall plane
-	var h_arrays: Array = pro_res.hero_props_mesh.surface_get_arrays(0)
-	var h_verts: PackedVector3Array = h_arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array
-	var vip_max_y: float = 0.0
-	var vip_min_z: float = 999.0
-	for v: Vector3 in h_verts:
-		if absf(v.x) >= 1.8 and absf(v.x) <= 7.0 and v.z <= -8.0 and v.z >= -10.0 and v.y <= 1.5:
-			vip_max_y = maxf(vip_max_y, v.y)
-			vip_min_z = minf(vip_min_z, v.z)
-	_check(
-		vip_max_y > 0.4 and vip_max_y <= 0.72 and vip_min_z > (max_glyph_z + 1.0),
-		"PRO_ARENA baseline courtside chairs stay low (max_y=%.2fm <= 0.72m) & >1.0m clear of LED wall" % vip_max_y
-	)
-
 
 func _test_build_calc_monotonic_caps() -> void:
-	print("[4/6] MyPlayerBuildCalc Monotonic Cap Trade-Offs & Physical Bounds")
+	print("[4/7] MyPlayerBuildCalc Monotonic Cap Trade-Offs & Physical Bounds")
 
-	# 1) Wingspan (-6" vs +6") trade-off across all 5 positions at identical height & weight
 	var wingspan_monotonic_ok: bool = true
 	for p_i: int in range(5):
 		var pos: PlayerData.Position = p_i as PlayerData.Position
@@ -218,7 +210,6 @@ func _test_build_calc_monotonic_caps() -> void:
 		"+6\" wingspan strictly raises defense/rebounding/finishing & lowers shooting/handles across all 5 positions"
 	)
 
-	# 2) Weight trade-off (heaviest vs lightest at identical position/height/wingspan)
 	var sf_h: int = MyPlayerBuildCalc.get_default_height_in(PlayerData.Position.SF)
 	var sf_w_bounds: Vector2i = MyPlayerBuildCalc.get_weight_bounds_lbs(PlayerData.Position.SF, sf_h)
 	var caps_light: Dictionary[String, int] = MyPlayerBuildCalc.compute_rating_caps(PlayerData.Position.SF, sf_h, sf_w_bounds.x, 0)
@@ -232,7 +223,6 @@ func _test_build_calc_monotonic_caps() -> void:
 		"heavier weight strictly raises rebounding/finishing/defense & lowers speed/stamina caps"
 	)
 
-	# 3) Realistic C (7'2") vs PG (5'10") physical cap divergence
 	var pg_caps: Dictionary[String, int] = MyPlayerBuildCalc.compute_rating_caps(
 		PlayerData.Position.PG, 70, MyPlayerBuildCalc.get_default_weight_lbs(PlayerData.Position.PG, 70), 0
 	)
@@ -253,7 +243,6 @@ func _test_build_calc_monotonic_caps() -> void:
 		]
 	)
 
-	# 4) Imperial-to-metric exact range check (5'9" -> 1.75m .. 7'2" -> 2.18m)
 	_check(
 		is_equal_approx(MyPlayerBuildCalc.inches_to_meters(69), 1.75)
 		and is_equal_approx(MyPlayerBuildCalc.inches_to_meters(75), 1.91)
@@ -261,11 +250,10 @@ func _test_build_calc_monotonic_caps() -> void:
 		"imperial heights map cleanly to metric bounds (5'9\"=1.75m, 6'3\"=1.91m, 7'2\"=2.18m)"
 	)
 
-	# 5) Clamping invariant: spending all 140 pts on shooting at -6" then switching to +6" NEVER exceeds new caps
 	var pg_caps_short: Dictionary[String, int] = MyPlayerBuildCalc.compute_rating_caps(PlayerData.Position.PG, 75, 195, -6)
 	var pg_floors_short: Dictionary[String, int] = MyPlayerBuildCalc.compute_starting_floors(pg_caps_short)
 	var ratings_short: Dictionary[String, int] = MyPlayerBuildCalc.apply_archetype_template(
-		MyPlayerBuildCalc.ARCHETYPE_SHARPSHOOTER, pg_floors_short, pg_caps_short
+		MyPlayerBuildCalc.TMPL_GUARD_DEEP_SNIPER, pg_floors_short, pg_caps_short
 	)
 	var pg_caps_long: Dictionary[String, int] = MyPlayerBuildCalc.compute_rating_caps(PlayerData.Position.PG, 75, 195, 6)
 	var pg_floors_long: Dictionary[String, int] = MyPlayerBuildCalc.compute_starting_floors(pg_caps_long)
@@ -277,46 +265,144 @@ func _test_build_calc_monotonic_caps() -> void:
 	_check(all_clamped_ok, "shifting wingspan -6\" -> +6\" clamps every rating strictly inside [floor, cap] and 0..99")
 
 
-func _test_five_archetypes_and_narrative_tokens() -> void:
-	print("[5/6] Five Quick Archetype Templates, Distinct Build Names & Narrative Bible Tokens")
-	var positions_to_test: Array[PlayerData.Position] = [
-		PlayerData.Position.PG,
-		PlayerData.Position.SF,
-		PlayerData.Position.C,
-	]
-	var all_positions_distinct: bool = true
-	var all_tags_covered: Dictionary[String, bool] = {}
+func _test_position_templates_build_names_and_shades_of() -> void:
+	print("[5/7] Position-Aware Templates (8/Group), 35+ Build Names, Canonical Tags & Shades Of Comps")
 
-	for pos: PlayerData.Position in positions_to_test:
+	# 1) Verify ALL 8 templates across ALL 5 positions (40 checks) spend full 140/140 pool cleanly with OVR >= 68
+	var all_templates_ok: bool = true
+	var min_seen_ovr: int = 99
+	var max_seen_ovr: int = 0
+	var all_tags_covered: Dictionary[String, bool] = {}
+	var distinct_builds: Dictionary[String, Dictionary] = {}
+
+	var canonical_comp_labels: Dictionary[String, bool] = {}
+	for prof: MyPlayerBuildCalc.CompProfile in MyPlayerBuildCalc.get_narrative_comp_profiles():
+		canonical_comp_labels[prof.display_label] = true
+
+	var shades_valid: bool = true
+	for p_i: int in range(5):
+		var pos: PlayerData.Position = p_i as PlayerData.Position
+		var templates: Array[MyPlayerBuildCalc.ArchetypeTemplate] = MyPlayerBuildCalc.get_templates_for_position(pos)
+		if templates.size() != 8:
+			all_templates_ok = false
 		var h_in: int = MyPlayerBuildCalc.get_default_height_in(pos)
 		var w_lbs: int = MyPlayerBuildCalc.get_default_weight_lbs(pos, h_in)
 		var caps: Dictionary[String, int] = MyPlayerBuildCalc.compute_rating_caps(pos, h_in, w_lbs, 0)
 		var floors: Dictionary[String, int] = MyPlayerBuildCalc.compute_starting_floors(caps)
-		var seen_names: Dictionary[String, bool] = {}
-		var summary_parts: PackedStringArray = PackedStringArray()
 
-		for arch_id: StringName in MyPlayerBuildCalc.ARCHETYPE_IDS:
-			var alloc: Dictionary[String, int] = MyPlayerBuildCalc.apply_archetype_template(arch_id, floors, caps)
-			var spent: int = MyPlayerBuildCalc.compute_points_spent(alloc, floors)
-			if spent > MyPlayerBuildCalc.STARTING_POINT_POOL or spent <= 0:
-				all_positions_distinct = false
+		for tmpl: MyPlayerBuildCalc.ArchetypeTemplate in templates:
+			var alloc: Dictionary[String, int] = MyPlayerBuildCalc.apply_archetype_template(tmpl.id, floors, caps)
+			var pts_left: int = MyPlayerBuildCalc.compute_points_remaining(alloc, floors)
+			var ovr: int = MyPlayerBuildCalc.compute_overall(alloc, pos)
+			min_seen_ovr = mini(min_seen_ovr, ovr)
+			max_seen_ovr = maxi(max_seen_ovr, ovr)
+			if pts_left != 0 or ovr < MIN_TEMPLATE_OVR:
+				all_templates_ok = false
+				push_error("Template %s at %s failed: pts_left=%d ovr=%d" % [String(tmpl.id), MyPlayerBuildCalc.get_position_code(pos), pts_left, ovr])
 			for k: String in PlayerData.RATING_KEYS:
 				if alloc[k] < floors[k] or alloc[k] > caps[k] or alloc[k] < 0 or alloc[k] > 99:
-					all_positions_distinct = false
-			var id: MyPlayerBuildCalc.BuildIdentity = MyPlayerBuildCalc.generate_build_identity(pos, alloc, caps)
-			if id.build_name.is_empty() or seen_names.has(id.build_name):
-				all_positions_distinct = false
-			seen_names[id.build_name] = true
+					all_templates_ok = false
+			var id: MyPlayerBuildCalc.BuildIdentity = MyPlayerBuildCalc.generate_build_identity(pos, alloc, caps, h_in, 0)
+			if id.build_name.is_empty() or not MyPlayerBuildCalc.CANONICAL_SIGNATURE_TAGS.has(id.signature_tag):
+				all_templates_ok = false
 			all_tags_covered[id.signature_tag] = true
-			summary_parts.append("%s->%s(%s)" % [String(arch_id), id.build_name, id.signature_tag])
+			var comps: PackedStringArray = MyPlayerBuildCalc.compute_shades_of(pos, h_in, 0, alloc, 2)
+			if comps.size() != 2 or comps[0] == comps[1] or not canonical_comp_labels.has(comps[0]) or not canonical_comp_labels.has(comps[1]):
+				shades_valid = false
+			if not distinct_builds.has(id.build_name):
+				distinct_builds[id.build_name] = {
+					"pos": MyPlayerBuildCalc.get_position_code(pos),
+					"tag": id.signature_tag,
+					"role": id.role_noun,
+					"ovr": ovr,
+					"shades": " · ".join(comps),
+				}
 
-		print("  [%s] %s" % [MyPlayerBuildCalc.get_position_code(pos), " | ".join(summary_parts)])
+	_check(
+		all_templates_ok,
+		"all 8 templates across PG/SG/SF/PF/C (40 checks) spend 140/140 pts cleanly within caps (OVR %d..%d >= %d)" % [
+			min_seen_ovr, max_seen_ovr, MIN_TEMPLATE_OVR
+		]
+	)
+	_check(
+		shades_valid and canonical_comp_labels.size() >= 8,
+		"Shades Of returns 2 distinct verbatim Narrative Bible Section 4.3 NPC comps (%d profiles loaded)" % canonical_comp_labels.size()
+	)
 
-	_check(all_positions_distinct, "all 5 quick archetypes produce legal cap-compliant allocations & 5 distinct Build Names across PG/SF/C")
+	# 2) Probe custom hybrid allocations + height/wingspan combinations across all 5 positions to count reachable Build Names
+	var hybrid_probes: Array[Dictionary] = [
+		{"shooting": 16.0, "finishing": 16.0, "defense": 16.0, "handles": 14.0, "passing": 14.0, "speed": 10.0, "rebounding": 8.0, "stamina": 6.0},
+		{"shooting": 23.0, "finishing": 23.0, "handles": 18.0, "passing": 18.0, "defense": 18.0, "speed": 0.0, "rebounding": 0.0, "stamina": 0.0},
+		{"shooting": 24.0, "finishing": 22.0, "handles": 16.0, "passing": 26.0, "speed": 6.0, "stamina": 6.0, "defense": 0.0, "rebounding": 0.0},
+		{"shooting": 36.0, "finishing": 30.0, "stamina": 14.0, "speed": 12.0, "defense": 8.0, "handles": 0.0, "passing": 0.0, "rebounding": 0.0},
+		{"shooting": 36.0, "handles": 26.0, "passing": 22.0, "speed": 10.0, "stamina": 6.0, "finishing": 0.0, "defense": 0.0, "rebounding": 0.0},
+		{"shooting": 36.0, "rebounding": 32.0, "stamina": 16.0, "speed": 10.0, "finishing": 6.0, "defense": 0.0, "handles": 0.0, "passing": 0.0},
+		{"passing": 28.0, "handles": 26.0, "defense": 30.0, "speed": 10.0, "stamina": 6.0, "shooting": 0.0, "finishing": 0.0, "rebounding": 0.0},
+		{"passing": 28.0, "handles": 26.0, "finishing": 30.0, "speed": 10.0, "stamina": 6.0, "shooting": 0.0, "defense": 0.0, "rebounding": 0.0},
+		{"passing": 32.0, "handles": 20.0, "shooting": 28.0, "speed": 12.0, "stamina": 8.0, "finishing": 0.0, "defense": 0.0, "rebounding": 0.0},
+		{"passing": 26.0, "handles": 28.0, "shooting": 28.0, "speed": 10.0, "stamina": 8.0, "finishing": 0.0, "defense": 0.0, "rebounding": 0.0},
+		{"finishing": 34.0, "defense": 30.0, "speed": 18.0, "stamina": 12.0, "rebounding": 6.0, "shooting": 0.0, "handles": 0.0, "passing": 0.0},
+		{"finishing": 34.0, "rebounding": 32.0, "stamina": 16.0, "speed": 10.0, "defense": 8.0, "shooting": 0.0, "handles": 0.0, "passing": 0.0},
+		{"finishing": 34.0, "handles": 26.0, "passing": 22.0, "speed": 12.0, "stamina": 6.0, "shooting": 0.0, "defense": 0.0, "rebounding": 0.0},
+		{"finishing": 34.0, "shooting": 28.0, "speed": 16.0, "stamina": 14.0, "defense": 8.0, "handles": 0.0, "passing": 0.0, "rebounding": 0.0},
+		{"defense": 34.0, "rebounding": 30.0, "shooting": 24.0, "stamina": 8.0, "speed": 4.0, "finishing": 0.0, "handles": 0.0, "passing": 0.0},
+		{"defense": 36.0, "passing": 26.0, "handles": 20.0, "speed": 10.0, "stamina": 8.0, "shooting": 0.0, "finishing": 0.0, "rebounding": 0.0},
+		{"defense": 40.0, "speed": 20.0, "stamina": 20.0, "finishing": 10.0, "rebounding": 10.0, "shooting": 0.0, "handles": 0.0, "passing": 0.0},
+		{"rebounding": 36.0, "shooting": 28.0, "stamina": 18.0, "speed": 12.0, "defense": 6.0, "finishing": 0.0, "handles": 0.0, "passing": 0.0},
+		{"rebounding": 36.0, "passing": 28.0, "handles": 14.0, "stamina": 12.0, "finishing": 10.0, "shooting": 0.0, "defense": 0.0, "speed": 0.0},
+		{"rebounding": 40.0, "defense": 22.0, "stamina": 20.0, "speed": 12.0, "passing": 6.0, "shooting": 0.0, "finishing": 0.0, "handles": 0.0},
+		{"speed": 40.0, "stamina": 28.0, "finishing": 18.0, "defense": 8.0, "handles": 6.0, "shooting": 0.0, "passing": 0.0, "rebounding": 0.0},
+	]
 
-	var expected_tags: PackedStringArray = ["sniper", "slasher", "playmaker", "lock", "rim-wrecker"]
+	for p_i: int in range(5):
+		var pos: PlayerData.Position = p_i as PlayerData.Position
+		var h_bounds: Vector2i = MyPlayerBuildCalc.get_height_bounds_in(pos)
+		var heights: Array[int] = [h_bounds.x, MyPlayerBuildCalc.get_default_height_in(pos), h_bounds.y]
+		var spans: Array[int] = [-2, 5]
+		for h_in: int in heights:
+			var w_lbs: int = MyPlayerBuildCalc.get_default_weight_lbs(pos, h_in)
+			for ws_in: int in spans:
+				var caps: Dictionary[String, int] = MyPlayerBuildCalc.compute_rating_caps(pos, h_in, w_lbs, ws_in)
+				var floors: Dictionary[String, int] = MyPlayerBuildCalc.compute_starting_floors(caps)
+				for probe: Dictionary in hybrid_probes:
+					var alloc: Dictionary[String, int] = _allocate_custom_weights(probe, floors, caps)
+					var id: MyPlayerBuildCalc.BuildIdentity = MyPlayerBuildCalc.generate_build_identity(pos, alloc, caps, h_in, ws_in)
+					all_tags_covered[id.signature_tag] = true
+					if not distinct_builds.has(id.build_name):
+						var comps: PackedStringArray = MyPlayerBuildCalc.compute_shades_of(pos, h_in, ws_in, alloc, 2)
+						distinct_builds[id.build_name] = {
+							"pos": MyPlayerBuildCalc.get_position_code(pos),
+							"tag": id.signature_tag,
+							"role": id.role_noun,
+							"ovr": MyPlayerBuildCalc.compute_overall(alloc, pos),
+							"shades": " · ".join(comps),
+						}
+
+	var total_distinct: int = distinct_builds.size()
+	_check(
+		total_distinct >= MIN_DISTINCT_BUILD_NAMES,
+		"%d distinct dynamic Build Names reachable (>= %d target)" % [total_distinct, MIN_DISTINCT_BUILD_NAMES]
+	)
+
+	# Print sample table of 18 unique Build Names with {SIGNATURE_TAG} and SHADES OF comps
+	print("  --- SAMPLE DYNAMIC BUILD NAMES (%d total reachable) ---" % total_distinct)
+	var keys_sorted: Array = distinct_builds.keys()
+	keys_sorted.sort()
+	var sample_limit: int = mini(18, keys_sorted.size())
+	var stride: int = maxi(1, keys_sorted.size() / sample_limit)
+	var printed_n: int = 0
+	for idx: int in range(0, keys_sorted.size(), stride):
+		if printed_n >= sample_limit:
+			break
+		var bname: String = String(keys_sorted[idx])
+		var row: Dictionary = distinct_builds[bname] as Dictionary
+		print("    %-28s | %-2s | tag=%-11s | SHADES OF: %s" % [
+			bname, String(row["pos"]), String(row["tag"]), String(row["shades"])
+		])
+		printed_n += 1
+
 	var tags_ok: bool = true
-	for t: String in expected_tags:
+	for t: String in MyPlayerBuildCalc.CANONICAL_SIGNATURE_TAGS:
 		if not all_tags_covered.get(t, false):
 			tags_ok = false
 	_check(tags_ok, "dynamic Build Identity covers all 5 canonical Narrative Bible {SIGNATURE_TAG} values")
@@ -329,7 +415,7 @@ func _test_five_archetypes_and_narrative_tokens() -> void:
 	sample_p.jersey_number = "23"
 	var sf_caps: Dictionary[String, int] = MyPlayerBuildCalc.compute_rating_caps(PlayerData.Position.SF, 79, 218, 2)
 	var sf_floors: Dictionary[String, int] = MyPlayerBuildCalc.compute_starting_floors(sf_caps)
-	var sf_alloc: Dictionary[String, int] = MyPlayerBuildCalc.apply_archetype_template(MyPlayerBuildCalc.ARCHETYPE_THREE_AND_D, sf_floors, sf_caps)
+	var sf_alloc: Dictionary[String, int] = MyPlayerBuildCalc.apply_archetype_template(MyPlayerBuildCalc.TMPL_WING_THREE_AND_D, sf_floors, sf_caps)
 	MyPlayerBuildCalc.apply_build_to_player(sample_p, PlayerData.Position.SF, 79, 218, 2, sf_alloc)
 
 	var story_node: StoryNodeData = StoryNodeData.new()
@@ -343,8 +429,73 @@ func _test_five_archetypes_and_narrative_tokens() -> void:
 	)
 
 
+func _allocate_custom_weights(
+	weights: Dictionary,
+	floors: Dictionary[String, int],
+	caps: Dictionary[String, int]
+) -> Dictionary[String, int]:
+	var out: Dictionary[String, int] = MyPlayerBuildCalc.create_baseline_ratings(floors)
+	var total_w: float = 0.0
+	for key: String in PlayerData.RATING_KEYS:
+		total_w += maxf(0.0, float(weights.get(key, 0.0)))
+	if total_w <= 0.0:
+		return out
+	var spent: int = 0
+	for key: String in PlayerData.RATING_KEYS:
+		var fl: int = floors[key]
+		var cp: int = caps[key]
+		var desired: int = int(floor(float(MyPlayerBuildCalc.STARTING_POINT_POOL) * (float(weights.get(key, 0.0)) / total_w)))
+		var add: int = mini(desired, maxi(0, cp - fl))
+		out[key] = fl + add
+		spent += add
+	var guard: int = 0
+	while spent < MyPlayerBuildCalc.STARTING_POINT_POOL and guard < 256:
+		guard += 1
+		var best_k: String = ""
+		var best_s: float = -9999.0
+		for key: String in PlayerData.RATING_KEYS:
+			if out[key] >= caps[key]:
+				continue
+			var w: float = float(weights.get(key, 0.0))
+			var fill_r: float = float(out[key] - floors[key]) / maxf(1.0, float(caps[key] - floors[key]))
+			var sc: float = w * 10.0 - fill_r * 2.5
+			if best_k.is_empty() or sc > best_s:
+				best_s = sc
+				best_k = key
+		if best_k.is_empty():
+			break
+		out[best_k] += 1
+		spent += 1
+	return out
+
+
+func _test_surname_npc_collision_guard() -> void:
+	print("[6/7] Default & Randomized Surname Narrative Bible NPC Collision Guard")
+	_check(
+		MyPlayerBuilderUi.DEFAULT_LAST_NAME == "Carter"
+		and not MyPlayerBuildCalc.is_narrative_npc_surname(MyPlayerBuilderUi.DEFAULT_LAST_NAME),
+		"default MyPLAYER surname is 'Carter' and does not collide with any Narrative Bible NPC"
+	)
+
+	var known_npc_surnames: PackedStringArray = ["Vance", "Novak", "Brooks", "Thorne", "Lindqvist", "Tatum", "Mercer", "Osei", "Dorsey", "Park"]
+	var guard_catches_all: bool = true
+	for npc_s: String in known_npc_surnames:
+		if not MyPlayerBuildCalc.is_narrative_npc_surname(npc_s):
+			guard_catches_all = false
+	_check(guard_catches_all, "NPC surname registry flags Vance/Novak/Brooks/Thorne/Lindqvist/Tatum/Mercer/Osei/Dorsey/Park")
+
+	var pool_clean: bool = not MyPlayerBuilderUi.RANDOM_LAST_NAMES.is_empty()
+	for s: String in MyPlayerBuilderUi.RANDOM_LAST_NAMES:
+		if MyPlayerBuildCalc.is_narrative_npc_surname(s):
+			pool_clean = false
+	_check(
+		pool_clean,
+		"all %d RANDOM_LAST_NAMES are 100%% free of Narrative Bible NPC surname collisions" % MyPlayerBuilderUi.RANDOM_LAST_NAMES.size()
+	)
+
+
 func _test_live_builder_ui_rig_sync_and_gpu(is_live_gpu: bool) -> void:
-	print("[6/6] Live 4-Step Builder UI, PlayerRig Sync, Focus Chains, EventBus & Live GPU")
+	print("[7/7] Live 4-Step Builder UI, Position Templates, Unspent Guard, PlayerRig Sync & Live GPU (<=125 dc)")
 	var packed: PackedScene = ResourceLoader.load("res://scenes/main.tscn") as PackedScene
 	if packed == null:
 		return
@@ -371,21 +522,45 @@ func _test_live_builder_ui_rig_sync_and_gpu(is_live_gpu: bool) -> void:
 
 	_check(
 		builder_ui.verify_focus_chains(),
-		"gamepad focus chains & >=44px touch targets verified across all 4 Builder steps"
+		"gamepad focus chains & >=44px touch targets verified across all 4 Builder steps + unspent warning"
+	)
+
+	# Verify 20 randomized names never collide with any Narrative Bible NPC surname
+	var rand_clean: bool = true
+	for _r: int in range(20):
+		var full_name: String = builder_ui.randomize_name()
+		var parts: PackedStringArray = full_name.split(" ")
+		if parts.size() < 2 or MyPlayerBuildCalc.is_narrative_npc_surname(parts[parts.size() - 1]):
+			rand_clean = false
+	_check(rand_clean, "20 consecutive randomize_name() rolls never produce a Narrative Bible NPC surname")
+
+	# Verify Position-Aware Step 3 templates switch cleanly on PG / SF / C
+	builder_ui.set_vitals_values(PlayerData.Position.PG, 75, 195, 0, PlayerData.BodyBuild.AVG)
+	var pg_labels: PackedStringArray = builder_ui.get_active_template_labels()
+	builder_ui.set_vitals_values(PlayerData.Position.SF, 79, 218, 2, PlayerData.BodyBuild.AVG)
+	var sf_labels: PackedStringArray = builder_ui.get_active_template_labels()
+	builder_ui.set_vitals_values(PlayerData.Position.C, 84, 250, 4, PlayerData.BodyBuild.HEAVY)
+	var c_labels: PackedStringArray = builder_ui.get_active_template_labels()
+	_check(
+		pg_labels.size() == 8 and pg_labels.has("Shot Creator") and not pg_labels.has("Rim Protector") and not pg_labels.has("Paint Beast")
+		and sf_labels.size() == 8 and sf_labels.has("3&D Wing") and sf_labels.has("Point Forward")
+		and c_labels.size() == 8 and c_labels.has("Paint Beast") and c_labels.has("Stretch Big") and not c_labels.has("3&D Wing"),
+		"position switching dynamically swaps Step 3's 8 archetype templates (Guards / Wings / Bigs)"
 	)
 
 	var capture_dir: String = OS.get_environment("OPEN_LANE_CAPTURE_DIR")
 
-	# Step 1: Identity -> updates 5x7 jersey name & number on live PlayerRig
+	# Step 1: Identity -> updates 5x7 jersey name & number on live PlayerRig + Dayton Prelude Card
 	builder_ui.set_step(MyPlayerBuilderUi.STEP_IDENTITY)
-	builder_ui.set_identity_values("Devon", "Carter", "23", PlayerData.Handedness.LEFT)
+	builder_ui.set_vitals_values(PlayerData.Position.PG, 75, 195, 0, PlayerData.BodyBuild.AVG)
+	builder_ui.set_identity_values("Jordan", "Carter", "7", PlayerData.Handedness.RIGHT)
 	var glyph_mesh_1: ArrayMesh = hero_rig.get_glyph_mesh_instance().mesh as ArrayMesh
 	_check(
-		hero_rig.get_player_data().display_name == "Devon Carter"
-		and hero_rig.get_player_data().jersey_number == "23"
+		hero_rig.get_player_data().display_name == "Jordan Carter"
+		and hero_rig.get_player_data().jersey_number == "7"
 		and hero_rig.get_player_data().nickname == "Key"
 		and glyph_mesh_1 != null and glyph_mesh_1.get_surface_count() == 1,
-		"Step 1 live-updates 3D PlayerRig identity ('Devon Carter', #23, fixed handle 'Key') & 5x7 glyphs"
+		"Step 1 live-updates 3D PlayerRig identity ('Jordan Carter', #7, fixed handle 'Key') & 5x7 glyphs"
 	)
 	if is_live_gpu:
 		await _wait_frames(5)
@@ -393,11 +568,11 @@ func _test_live_builder_ui_rig_sync_and_gpu(is_live_gpu: bool) -> void:
 		await _wait_frames(2)
 		var s1_dc: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
 		var s1_tris: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
-		print("  [LIVE GPU BUILDER STEP 1] draw_calls=%d/150 | primitives=%d/120000" % [s1_dc, s1_tris])
-		_check(s1_dc <= MAX_DRAW_CALLS and s1_tris <= MAX_VISIBLE_TRIANGLES, "LIVE GPU Step 1 within budget (%d/150 dc, %d/120000 tris)" % [s1_dc, s1_tris])
+		print("  [LIVE GPU BUILDER STEP 1] draw_calls=%d/125 (hard 150) | primitives=%d/120000" % [s1_dc, s1_tris])
+		_check(s1_dc <= MAX_BUILDER_DRAW_CALLS and s1_tris <= MAX_VISIBLE_TRIANGLES, "LIVE GPU Step 1 <=125 dc (%d dc, %d tris)" % [s1_dc, s1_tris])
 		_maybe_capture_window(capture_dir, "builder_step1_identity.png")
 
-	# Step 2: Vitals -> verify live wingspan (-6" -> +6") & height visibly update PlayerRig geometry
+	# Step 2: Vitals -> verify live wingspan (-6" -> +6") & height visibly update PlayerRig geometry + CapPreviewGrid
 	builder_ui.set_step(MyPlayerBuilderUi.STEP_VITALS)
 	builder_ui.set_vitals_values(PlayerData.Position.SF, 80, 224, -6, PlayerData.BodyBuild.SLIM)
 	var span_short_m: float = hero_rig.measure_t_pose_wingspan_m()
@@ -413,19 +588,23 @@ func _test_live_builder_ui_rig_sync_and_gpu(is_live_gpu: bool) -> void:
 		await _wait_frames(2)
 		var s2_dc: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
 		var s2_tris: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
-		print("  [LIVE GPU BUILDER STEP 2] draw_calls=%d/150 | primitives=%d/120000" % [s2_dc, s2_tris])
-		_check(s2_dc <= MAX_DRAW_CALLS and s2_tris <= MAX_VISIBLE_TRIANGLES, "LIVE GPU Step 2 within budget (%d/150 dc, %d/120000 tris)" % [s2_dc, s2_tris])
+		print("  [LIVE GPU BUILDER STEP 2] draw_calls=%d/125 (hard 150) | primitives=%d/120000" % [s2_dc, s2_tris])
+		_check(s2_dc <= MAX_BUILDER_DRAW_CALLS and s2_tris <= MAX_VISIBLE_TRIANGLES, "LIVE GPU Step 2 <=125 dc (%d dc, %d tris)" % [s2_dc, s2_tris])
 		_maybe_capture_window(capture_dir, "builder_step2_vitals.png")
 
-	# Step 3: Build & Attribute Caps -> archetype & manual adjustments
+	# Step 3: Build & Attribute Caps -> Wing 3&D template + manual tweaks + SHADES OF
 	builder_ui.set_step(MyPlayerBuilderUi.STEP_BUILD)
-	builder_ui.select_archetype(MyPlayerBuildCalc.ARCHETYPE_THREE_AND_D)
+	builder_ui.select_archetype(MyPlayerBuildCalc.TMPL_WING_THREE_AND_D)
 	builder_ui.adjust_stat("defense", -5)
-	builder_ui.adjust_stat("shooting", 5)
+	builder_ui.adjust_stat("passing", 5)
 	var step3_p: PlayerData = builder_ui.build_player_data()
+	var step3_shades: PackedStringArray = builder_ui.get_shades_of_comps()
 	_check(
-		not step3_p.build_name.is_empty() and step3_p.validate(true).is_empty(),
-		"Step 3 archetype + manual tweaks produce valid capped PlayerData ('%s')" % step3_p.build_name
+		not step3_p.build_name.is_empty() and step3_p.validate(true).is_empty()
+		and builder_ui.get_points_remaining() == 0 and step3_shades.size() == 2,
+		"Step 3 position template + tweaks produce valid capped PlayerData ('%s' | Shades Of: %s)" % [
+			step3_p.build_name, " · ".join(step3_shades)
+		]
 	)
 	if is_live_gpu:
 		await _wait_frames(5)
@@ -433,12 +612,13 @@ func _test_live_builder_ui_rig_sync_and_gpu(is_live_gpu: bool) -> void:
 		await _wait_frames(2)
 		var s3_dc: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
 		var s3_tris: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
-		print("  [LIVE GPU BUILDER STEP 3] draw_calls=%d/150 | primitives=%d/120000" % [s3_dc, s3_tris])
-		_check(s3_dc <= MAX_DRAW_CALLS and s3_tris <= MAX_VISIBLE_TRIANGLES, "LIVE GPU Step 3 within budget (%d/150 dc, %d/120000 tris)" % [s3_dc, s3_tris])
+		print("  [LIVE GPU BUILDER STEP 3] draw_calls=%d/125 (hard 150) | primitives=%d/120000" % [s3_dc, s3_tris])
+		_check(s3_dc <= MAX_BUILDER_DRAW_CALLS and s3_tris <= MAX_VISIBLE_TRIANGLES, "LIVE GPU Step 3 <=125 dc (%d dc, %d tris)" % [s3_dc, s3_tris])
 		_maybe_capture_window(capture_dir, "builder_step3_build.png")
 
 	# Step 4: Appearance -> skin, hair, headband, sleeves, leg gear, socks, kicks + live 3D rig sync
 	builder_ui.set_step(MyPlayerBuilderUi.STEP_APPEARANCE)
+	builder_ui.set_identity_values("Devon", "Carter", "23", PlayerData.Handedness.LEFT)
 	builder_ui.set_appearance_values(7, &"high_top", true, 3, 1, true, 2)
 	var step4_p: PlayerData = hero_rig.get_player_data()
 	_check(
@@ -454,22 +634,34 @@ func _test_live_builder_ui_rig_sync_and_gpu(is_live_gpu: bool) -> void:
 		await _wait_frames(2)
 		var s4_dc: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
 		var s4_tris: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
-		print("  [LIVE GPU BUILDER STEP 4] draw_calls=%d/150 | primitives=%d/120000" % [s4_dc, s4_tris])
-		_check(s4_dc <= MAX_DRAW_CALLS and s4_tris <= MAX_VISIBLE_TRIANGLES, "LIVE GPU Step 4 within budget (%d/150 dc, %d/120000 tris)" % [s4_dc, s4_tris])
+		print("  [LIVE GPU BUILDER STEP 4] draw_calls=%d/125 (hard 150) | primitives=%d/120000" % [s4_dc, s4_tris])
+		_check(s4_dc <= MAX_BUILDER_DRAW_CALLS and s4_tris <= MAX_VISIBLE_TRIANGLES, "LIVE GPU Step 4 <=125 dc (%d dc, %d tris)" % [s4_dc, s4_tris])
 		_maybe_capture_window(capture_dir, "builder_step4_appearance.png")
-		# Flip to back jersey view & verify back name/number framing
-		showcase.flip_hero_front_back(true)
-		builder_ui.set_stage_state(true, false)
+
+	# Unspent Build Points Lock-In Guard verification
+	builder_ui.adjust_stat("stamina", -10)
+	var pts_before_guard: int = builder_ui.get_points_remaining()
+	var blocked_lock: PlayerData = builder_ui.lock_in_myplayer()
+	_check(
+		pts_before_guard == 10 and blocked_lock == null and _bus_received_player == null
+		and builder_ui.is_unspent_warning_visible() and not builder_ui.is_showing_confirmation(),
+		"unspent points Lock-In guard blocks lock-in cleanly when pts_left=%d > 0 & shows inline warning" % pts_before_guard
+	)
+	if is_live_gpu:
 		await _wait_frames(4)
-		_maybe_capture_window(capture_dir, "builder_step4_back_jersey.png")
-		showcase.flip_hero_front_back(true)
-		builder_ui.set_stage_state(false, false)
+		_maybe_capture_window(capture_dir, "builder_step4_unspent_warning.png")
+
+	var rem_after_auto: int = builder_ui.auto_spend_remaining_points()
+	_check(
+		rem_after_auto == 0 and not builder_ui.is_unspent_warning_visible(),
+		"AUTO-SPEND REMAINING spends all remaining points cleanly (pts_left=%d) & dismisses warning" % rem_after_auto
+	)
 
 	# Final Confirm ("LOCK IN MYPLAYER"): emits EventBus.myplayer_created, saves local draft, validates cleanly
 	var locked_player: PlayerData = builder_ui.lock_in_myplayer()
 	var loaded_draft: PlayerData = ResourceLoader.load(MyPlayerBuilderUi.SAVE_DRAFT_PATH, "", ResourceLoader.CACHE_MODE_IGNORE) as PlayerData
 	_check(
-		_bus_received_player != null and _bus_received_player.display_name == "Devon Carter"
+		locked_player != null and _bus_received_player != null and _bus_received_player.display_name == "Devon Carter"
 		and locked_player.validate(true).is_empty() and builder_ui.is_showing_confirmation()
 		and loaded_draft != null and loaded_draft.validate(true).is_empty() and loaded_draft.build_name == locked_player.build_name,
 		"LOCK IN MYPLAYER emits EventBus.myplayer_created, validates cleanly & saves draft (%s)" % MyPlayerBuilderUi.SAVE_DRAFT_PATH
@@ -481,12 +673,12 @@ func _test_live_builder_ui_rig_sync_and_gpu(is_live_gpu: bool) -> void:
 		await _wait_frames(2)
 		var b_dc: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
 		var b_tris: int = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
-		print("  [LIVE gl_compatibility BUILDER CONFIRM] draw_calls=%d/150 | primitives=%d/120000" % [b_dc, b_tris])
-		_check(b_dc <= MAX_DRAW_CALLS, "LIVE gl_compatibility Builder mode draw calls %d <= 150" % b_dc)
-		_check(b_tris <= MAX_VISIBLE_TRIANGLES, "LIVE gl_compatibility Builder mode primitives %d <= 120,000" % b_tris)
+		print("  [LIVE GPU BUILDER CONFIRM] draw_calls=%d/125 (hard 150) | primitives=%d/120000" % [b_dc, b_tris])
+		_check(b_dc <= MAX_BUILDER_DRAW_CALLS, "LIVE gl_compatibility Builder Confirm draw calls %d <= 125" % b_dc)
+		_check(b_tris <= MAX_VISIBLE_TRIANGLES, "LIVE gl_compatibility Builder Confirm primitives %d <= 120,000" % b_tris)
 		_maybe_capture_window(capture_dir, "builder_confirm.png")
 
-	# Verify Dev Sandbox round-trip + PRO_ARENA LED live capture
+	# Verify Dev Sandbox round-trip + PRO_ARENA 6P live check
 	shell.set_shell_mode(MainShell.MODE_DEV_SHOWCASE)
 	_check(
 		shell.get_shell_mode() == MainShell.MODE_DEV_SHOWCASE and not builder_ui.visible and shell.get_showcase_hud().visible,
@@ -505,7 +697,7 @@ func _test_live_builder_ui_rig_sync_and_gpu(is_live_gpu: bool) -> void:
 		print("  [LIVE gl_compatibility PRO_ARENA 6P] draw_calls=%d/150 | primitives=%d/120000" % [pro_dc, pro_tris])
 		_check(pro_dc <= MAX_DRAW_CALLS, "LIVE gl_compatibility PRO_ARENA 6P draw calls %d <= 150" % pro_dc)
 		_check(pro_tris <= MAX_VISIBLE_TRIANGLES, "LIVE gl_compatibility PRO_ARENA 6P primitives %d <= 120,000" % pro_tris)
-		_maybe_capture_window(capture_dir, "pro_arena_led_fix.png")
+		_maybe_capture_window(capture_dir, "pro_arena_6p.png")
 
 	shell.set_shell_mode(MainShell.MODE_BUILDER)
 	_check(

@@ -323,7 +323,7 @@ static func build_canonical_showcase_roster() -> Array[PlayerData]:
 	# 0) Key (Protagonist MYPLAYER)
 	var key_p: PlayerData = PlayerData.new()
 	key_p.player_id = &"MYPLAYER"
-	key_p.display_name = "Jordan Vance"
+	key_p.display_name = "Jordan Carter"
 	key_p.nickname = "Key"
 	key_p.position = PlayerData.Position.PG
 	key_p.jersey_number = "7"
