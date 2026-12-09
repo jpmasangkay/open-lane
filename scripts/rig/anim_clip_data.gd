@@ -14,6 +14,8 @@ const BODY_MASK_UPPER: int = 2
 @export var ball_mode: StringName = BallRig.MODE_NONE
 @export var body_mask: int = BODY_MASK_FULL
 @export var reference_speed_mps: float = 0.0
+@export var kinematic_lag_scale: float = 1.0
+@export var gaze_weight: float = 0.75
 @export var keyframes: Array[AnimKeyframeData] = []
 
 
@@ -27,6 +29,10 @@ func validate() -> PackedStringArray:
 		errors.append("body_mask %d out of bounds [0, 2]" % body_mask)
 	if reference_speed_mps < 0.0:
 		errors.append("reference_speed_mps must be non-negative")
+	if kinematic_lag_scale < 0.0 or kinematic_lag_scale > 2.0:
+		errors.append("kinematic_lag_scale %.2f out of bounds [0, 2]" % kinematic_lag_scale)
+	if gaze_weight < 0.0 or gaze_weight > 1.0:
+		errors.append("gaze_weight %.2f out of bounds [0, 1]" % gaze_weight)
 	if keyframes.size() < 2 or keyframes.size() > MAX_KEYFRAMES:
 		errors.append("keyframes count %d out of bounds [2, %d]" % [keyframes.size(), MAX_KEYFRAMES])
 	for i: int in range(1, keyframes.size()):

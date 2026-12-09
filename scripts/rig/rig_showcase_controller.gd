@@ -73,12 +73,28 @@ func _process(delta: float) -> void:
 			_hero_target_yaw = fmod(_hero_target_yaw + 0.65 * dt, TAU)
 		_hero_current_yaw = lerp_angle(_hero_current_yaw, _hero_target_yaw, 1.0 - exp(-9.0 * dt))
 		hero.rotation.y = _hero_current_yaw
+		if not _animators.is_empty():
+			# Feed active camera world position for natural Builder/Showcase head gaze stabilization
+			var vp: Viewport = get_viewport()
+			var cam: Camera3D = vp.get_camera_3d() if vp != null else null
+			if cam != null:
+				_animators[0].set_look_target_world(cam.global_position)
 		if _builder_mode and _reaction_return_timer > 0.0:
 			_reaction_return_timer = maxf(0.0, _reaction_return_timer - dt)
 			if _reaction_return_timer <= 0.0 and not _animators.is_empty():
 				_animators[0].set_ball_rig(_ball_rig)
 				_animators[0].set_force_loop(true)
 				_animators[0].play(&"builder_idle", 0.16)
+	elif _rigs.size() >= 6 and _animators.size() >= 6:
+		# 6P Showcase: offense tracks rim/ball while defense locks eyes on matchup!
+		var rim_target: Vector3 = Vector3(0.0, 3.05, -5.6)
+		var key_eye_target: Vector3 = _rigs[0].global_position + Vector3(0.0, 1.65, 0.0)
+		_animators[0].set_look_target_world(rim_target)
+		_animators[1].set_look_target_world(key_eye_target)
+		_animators[2].set_look_target_world(key_eye_target)
+		_animators[3].set_look_target_world(key_eye_target)
+		_animators[4].set_look_target_world(key_eye_target)
+		_animators[5].set_look_target_world(_rigs[1].global_position + Vector3(0.0, 1.65, 0.0))
 
 
 func set_team_colors(primary: Color, accent: Color) -> void:

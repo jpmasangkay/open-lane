@@ -57,6 +57,7 @@ func _run_all_tests() -> void:
 	_test_athletic_street2k_proportions()
 	_test_split_body_and_living_builder_idle()
 	_test_velocity_driven_locomotion()
+	_test_phase2c5_biomechanics_and_springs()
 	await _test_led_glyph_label(is_live_gpu)
 	await _test_rail_builder_jargon_and_live_gpu_budgets(is_live_gpu)
 
@@ -324,6 +325,241 @@ func _test_velocity_driven_locomotion() -> void:
 	root.remove_child(rig)
 	anim.free()
 	rig.free()
+
+
+func _test_phase2c5_biomechanics_and_springs() -> void:
+	print("[4.5/6] Phase 2C.5 Springs (30/60/120Hz), Contra-Body Torsion, Ankle Roll, Grounding & Kinematic Lag")
+
+	# 1) Second-order SpringSolver convergence & frame-rate independence across 30 / 60 / 120 Hz
+	var rates: PackedFloat32Array = PackedFloat32Array([30.0, 60.0, 120.0])
+	var sample_at_200ms: PackedFloat32Array = PackedFloat32Array()
+	var spring_ok: bool = true
+	for hz: float in rates:
+		var sp: SpringSolver = SpringSolver.new(5.4, 0.62, 1.0)
+		sp.reset_scalar(0.0)
+		var dt_s: float = 1.0 / hz
+		var steps_n: int = int(round(1.6 * hz))
+		var peak_v: float = -999.0
+		var val_200: float = 0.0
+		var captured_200: bool = false
+		for i: int in range(steps_n):
+			var t_now: float = float(i + 1) * dt_s
+			var y: float = sp.step_scalar(1.0, dt_s)
+			if not is_finite(y) or absf(y) > 2.5:
+				spring_ok = false
+			peak_v = maxf(peak_v, y)
+			if not captured_200 and t_now >= 0.20 - 1e-4:
+				val_200 = y
+				captured_200 = true
+		sample_at_200ms.append(val_200)
+		# Must show real overshoot (>1.01, <1.45) and settle cleanly without infinite jitter
+		if peak_v <= 1.01 or peak_v >= 1.45:
+			spring_ok = false
+		if absf(sp.get_value_scalar() - 1.0) > 0.002 or absf(sp.get_velocity_scalar()) > 0.01:
+			spring_ok = false
+
+	var rate_spread: float = maxf(
+		absf(sample_at_200ms[0] - sample_at_200ms[1]),
+		maxf(absf(sample_at_200ms[1] - sample_at_200ms[2]), absf(sample_at_200ms[0] - sample_at_200ms[2]))
+	)
+	_check(
+		spring_ok and rate_spread < 0.05,
+		"SpringSolver converges cleanly across 30/60/120 Hz without NaN or jitter (t=0.2s spread=%.4f)" % rate_spread
+	)
+
+	var rig: PlayerRig = PlayerRig.new()
+	var anim: ProceduralAnimator = ProceduralAnimator.new()
+	var ball: BallRig = BallRig.new()
+	root.add_child(rig)
+	root.add_child(ball)
+	root.add_child(anim)
+
+	var key_data: PlayerData = RigShowcaseController.build_canonical_showcase_roster()[0]
+	rig.position = Vector3.ZERO
+	rig.rotation = Vector3.ZERO
+	rig.apply_player_data(key_data)
+	anim.set_force_loop(true)
+	anim.bind_rig(rig, ball)
+	var m: CharacterMeshBuilder.RigMetrics = rig.get_metrics()
+
+	# 2) Contra-body torsion: sprint & dribble_r must exhibit opposite-sign yaw between hips & spine
+	anim.play(&"sprint", 0.0)
+	anim.seek(0.0)
+	var spr_hips_y: float = rad_to_deg(rig.get_joint(&"hips").rotation.y)
+	var spr_spine_y: float = rad_to_deg(rig.get_joint(&"spine").rotation.y)
+	var spr_torsion_ok: bool = (spr_hips_y * spr_spine_y < 0.0) and absf(spr_hips_y) >= 8.0 and absf(spr_spine_y) >= 10.0
+
+	anim.play(&"dribble_r", 0.0)
+	anim.seek(0.30)
+	var drb_hips_y: float = rad_to_deg(rig.get_joint(&"hips").rotation.y)
+	var drb_spine_y: float = rad_to_deg(rig.get_joint(&"spine").rotation.y)
+	var drb_torsion_ok: bool = (drb_hips_y * drb_spine_y < 0.0) and absf(drb_hips_y) >= 8.0 and absf(drb_spine_y) >= 10.0
+
+	_check(
+		spr_torsion_ok and drb_torsion_ok,
+		"contra-body torsion opposite-sign yaw verified (sprint hips=%.1f/spine=%.1f deg | dribble_r hips=%.1f/spine=%.1f deg)" % [
+			spr_hips_y, spr_spine_y, drb_hips_y, drb_spine_y
+		]
+	)
+
+	# 3) Ankle articulation (>= 15 deg pitch range on sprint & jump_shot)
+	var sprint_ankle_range: float = _measure_ankle_pitch_range_deg(rig, anim, &"sprint")
+	var jumper_ankle_range: float = _measure_ankle_pitch_range_deg(rig, anim, &"jump_shot")
+	_check(
+		sprint_ankle_range >= 15.0 and jumper_ankle_range >= 15.0,
+		"ankle toe-off/dorsiflexion articulation >= 15 deg (sprint=%.1f deg, jump_shot=%.1f deg)" % [
+			sprint_ankle_range, jumper_ankle_range
+		]
+	)
+
+	# 4) Analytical foot-floor grounding on actual skinned ankle mesh vertices ([-0.015m, +0.025m] of y=0.0)
+	var grounded_clips: Array[StringName] = [&"idle", &"builder_idle", &"dribble_r", &"def_slide_l", &"pass", &"dejected"]
+	var min_ground_y: float = 999.0
+	var max_ground_y: float = -999.0
+	var grounding_ok: bool = true
+	for g_id: StringName in grounded_clips:
+		var g_clip: AnimClipData = ProceduralAnimator.get_clip(g_id)
+		anim.play(g_id, 0.0)
+		for s_i: int in range(12):
+			var st: float = g_clip.duration_sec * float(s_i) / 12.0
+			anim.seek(st)
+			var low_y: float = _measure_actual_lowest_shoe_vertex_y(rig)
+			min_ground_y = minf(min_ground_y, low_y)
+			max_ground_y = maxf(max_ground_y, low_y)
+			if low_y < -0.015 or low_y > 0.025:
+				grounding_ok = false
+	_check(
+		grounding_ok,
+		"grounded stances keep lowest skinned shoe vertex within [-0.015m, +0.025m] of y=0.0 (observed [%.4fm, %.4fm])" % [
+			min_ground_y, max_ground_y
+		]
+	)
+
+	# 5) Kinematic phase lag (peak wrist_r lags hips initiation on jump_shot & crossover) + exact 0.55s apex!
+	anim.play(&"jump_shot", 0.0)
+	anim.set_force_loop(false)
+	var js_clip: AnimClipData = ProceduralAnimator.get_clip(&"jump_shot")
+	var dt60: float = 1.0 / 60.0
+	var prev_hips_y: float = rig.get_joint(&"hips").position.y
+	var prev_wr_x: float = rad_to_deg(rig.get_joint(&"wrist_r").rotation.x)
+	var js_peak_hips_y: float = -999.0
+	var js_peak_hips_y_t: float = 0.0
+	var js_peak_hips_vel: float = -1.0
+	var js_peak_hips_vel_t: float = 0.0
+	var js_peak_wr_vel: float = -1.0
+	var js_peak_wr_vel_t: float = 0.0
+	var js_steps: int = int(ceil(js_clip.duration_sec / dt60))
+	for i: int in range(js_steps):
+		anim.step(dt60)
+		var t_js: float = float(i + 1) * dt60
+		var cur_hips_y: float = rig.get_joint(&"hips").position.y
+		var cur_wr_x: float = rad_to_deg(rig.get_joint(&"wrist_r").rotation.x)
+		var hips_v: float = (cur_hips_y - prev_hips_y) / dt60
+		var wr_v: float = absf(cur_wr_x - prev_wr_x) / dt60
+		if cur_hips_y > js_peak_hips_y:
+			js_peak_hips_y = cur_hips_y
+			js_peak_hips_y_t = t_js
+		if t_js >= 0.16 and t_js <= 0.65 and hips_v > js_peak_hips_vel:
+			js_peak_hips_vel = hips_v
+			js_peak_hips_vel_t = t_js
+		if t_js >= 0.25 and t_js <= 0.72 and wr_v > js_peak_wr_vel:
+			js_peak_wr_vel = wr_v
+			js_peak_wr_vel_t = t_js
+		prev_hips_y = cur_hips_y
+		prev_wr_x = cur_wr_x
+
+	# Crossover kinematic lag (hips lateral/drop impulse fires before wrist_r cross whip!)
+	anim.play(&"crossover", 0.0)
+	anim.set_force_loop(true)
+	var prev_cx_hips: Vector3 = rig.get_joint(&"hips").position
+	var prev_cx_wr: Vector3 = rig.get_joint(&"wrist_r").rotation
+	var cx_peak_hips_v: float = -1.0
+	var cx_peak_hips_t: float = 0.0
+	var cx_peak_wr_v: float = -1.0
+	var cx_peak_wr_t: float = 0.0
+	for i: int in range(28): # First half-cycle 0.00..0.46s
+		anim.step(dt60)
+		var t_cx: float = float(i + 1) * dt60
+		var cur_cx_hips: Vector3 = rig.get_joint(&"hips").position
+		var cur_cx_wr: Vector3 = rig.get_joint(&"wrist_r").rotation
+		var hv: float = cur_cx_hips.distance_to(prev_cx_hips) / dt60
+		var wv: float = cur_cx_wr.distance_to(prev_cx_wr) / dt60
+		if t_cx >= 0.03 and t_cx <= 0.36 and hv > cx_peak_hips_v:
+			cx_peak_hips_v = hv
+			cx_peak_hips_t = t_cx
+		if t_cx >= 0.03 and t_cx <= 0.42 and wv > cx_peak_wr_v:
+			cx_peak_wr_v = wv
+			cx_peak_wr_t = t_cx
+		prev_cx_hips = cur_cx_hips
+		prev_cx_wr = cur_cx_wr
+
+	var js_lag_sec: float = js_peak_wr_vel_t - js_peak_hips_vel_t
+	var cx_lag_sec: float = cx_peak_wr_t - cx_peak_hips_t
+	_check(
+		absf(js_peak_hips_y_t - 0.55) <= 0.02 and js_lag_sec > 0.03 and cx_lag_sec > 0.02,
+		"kinematic lag verified (jump_shot apex=%.3fs, wrist lags hips by +%.3fs | crossover lag=+%.3fs)" % [
+			js_peak_hips_y_t, js_lag_sec, cx_lag_sec
+		]
+	)
+
+	# 6) Pocket-dribble curve & head gaze stabilization sanity check
+	var hang_h: float = BallRig.evaluate_pocket_dribble_height(0.14)
+	var impact_h: float = BallRig.evaluate_pocket_dribble_height(0.50)
+	var rebound_h: float = BallRig.evaluate_pocket_dribble_height(0.76)
+	anim.play(&"idle", 0.0)
+	anim.set_look_target_world(Vector3(-2.5, 1.7, -3.5))
+	for _g: int in range(18):
+		anim.step(dt60)
+	var gaze_head_yaw: float = rad_to_deg(rig.get_joint(&"head").rotation.y)
+	var gaze_intact: bool = _verify_all_16_joints_attached(rig, m) and absf(gaze_head_yaw) > 4.0
+	_check(
+		hang_h >= 0.96 and impact_h <= 0.01 and rebound_h >= 0.96 and gaze_intact,
+		"pocket-dribble rhythm (hang=%.2f, floor=%.2f, catch=%.2f) & gaze stabilization (head_yaw=%.1f deg) verified" % [
+			hang_h, impact_h, rebound_h, gaze_head_yaw
+		]
+	)
+
+	root.remove_child(anim)
+	root.remove_child(ball)
+	root.remove_child(rig)
+	anim.free()
+	ball.free()
+	rig.free()
+
+
+func _measure_ankle_pitch_range_deg(rig: PlayerRig, anim: ProceduralAnimator, clip_id: StringName) -> float:
+	var clip: AnimClipData = ProceduralAnimator.get_clip(clip_id)
+	anim.play(clip_id, 0.0)
+	var min_p: float = 999.0
+	var max_p: float = -999.0
+	for s_i: int in range(49):
+		anim.seek(clip.duration_sec * float(s_i) / 48.0)
+		var pl: float = rad_to_deg(rig.get_joint(&"ankle_l").rotation.x)
+		var pr: float = rad_to_deg(rig.get_joint(&"ankle_r").rotation.x)
+		min_p = minf(min_p, minf(pl, pr))
+		max_p = maxf(max_p, maxf(pl, pr))
+	return max_p - min_p
+
+
+func _measure_actual_lowest_shoe_vertex_y(rig: PlayerRig) -> float:
+	var body_mi: MeshInstance3D = rig.get_node_or_null("ProceduralSkeleton/CharacterBodyMesh") as MeshInstance3D
+	if body_mi == null or body_mi.mesh == null or body_mi.skin == null:
+		return 999.0
+	var arrays: Array = body_mi.mesh.surface_get_arrays(0)
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array
+	var bones: PackedInt32Array = arrays[Mesh.ARRAY_BONES] as PackedInt32Array
+	var skel: Skeleton3D = rig.get_skeleton()
+	var skin: Skin = body_mi.skin
+	var xf_l: Transform3D = skel.get_bone_global_pose(CharacterMeshBuilder.BONE_ANKLE_L) * skin.get_bind_pose(CharacterMeshBuilder.BONE_ANKLE_L)
+	var xf_r: Transform3D = skel.get_bone_global_pose(CharacterMeshBuilder.BONE_ANKLE_R) * skin.get_bind_pose(CharacterMeshBuilder.BONE_ANKLE_R)
+	var low_y: float = 999.0
+	for v_i: int in range(verts.size()):
+		var b0: int = bones[v_i * 4]
+		if b0 == CharacterMeshBuilder.BONE_ANKLE_L:
+			low_y = minf(low_y, (xf_l * verts[v_i]).y)
+		elif b0 == CharacterMeshBuilder.BONE_ANKLE_R:
+			low_y = minf(low_y, (xf_r * verts[v_i]).y)
+	return low_y
 
 
 func _test_led_glyph_label(is_live_gpu: bool) -> void:

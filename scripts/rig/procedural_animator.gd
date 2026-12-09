@@ -1,18 +1,23 @@
 class_name ProceduralAnimator
 extends Node
-## Procedural keyframe animation player for PlayerRig (16 named Node3D joints).
-## Phase 2C Engine:
-## - Independent Lower-Body (hips, hip/knee/ankle L/R) & Upper-Body (spine, neck, head,
-##   shoulder/elbow/wrist L/R) animation layers with smooth damped cross-fades (0.10s-0.18s).
-## - Velocity-driven locomotion (idle -> jog -> sprint + def_slide_l/r) scaling leg stride
-##   cadence proportionally to ground speed with damped hip/torso banking into turns & bursts.
-## - Living Salem Ave driveway Builder idle + customization micro-reactions + BallRig IK-lite.
+## Procedural NBA 2K-style biomechanical animation engine for PlayerRig (16 named Node3D joints).
+## Phase 2C.5 Fluidity & Biomechanics Architecture:
+## - Deterministic second-order spring-damper dynamics (SpringSolver f/zeta/r) layered over
+##   hips weight/landing compression, torso/shoulder lag (~40-70ms), loose elbow/wrist whip,
+##   and critically-damped head gaze stabilization toward camera/hoop.
+## - Non-linear sports timing curves (LINEAR, EASE_IN_COIL, SNAP_OUT, OVERSHOOT_SETTLE, HANG_APEX)
+##   plus kinematic chain distal phase lag (legs/hips lead -> spine -> shoulders -> elbows -> wrists).
+## - Asymmetric 2K basketball stances, contra-body hips-vs-spine yaw torsion, full ankle toe-off &
+##   dorsiflexion articulation, analytical foot-floor outsole grounding clamp (y = 0.0), continuous
+##   micro-breathing, split-body upper/lower layers, and velocity-driven locomotion.
 
 const DEFAULT_BLEND_SEC: float = 0.14
 const MIN_SMOOTH_BLEND_SEC: float = 0.10
 const MAX_SMOOTH_BLEND_SEC: float = 0.18
 const MAX_DELTA_SEC: float = 0.05
 const JUMP_SHOT_APEX_SEC: float = 0.55
+const DEG_TO_RAD: float = PI / 180.0
+const RAD_TO_DEG: float = 180.0 / PI
 
 const LOCO_IDLE_THRESHOLD_MPS: float = 0.18
 const LOCO_JOG_FULL_MPS: float = 1.90
@@ -42,6 +47,28 @@ const LOWER_BODY_MASK: PackedByteArray = [
 	1, # 13: hip_r
 	1, # 14: knee_r
 	1, # 15: ankle_r
+]
+
+## Distal kinematic chain phase lag (seconds) per joint:
+## Ground-force initiators (hips + legs) fire first (0ms), propagating up through spine (26ms),
+## neck/head (38ms), shoulders (44ms), elbows (58ms), and snapping wrists last (72ms).
+const KINEMATIC_LAG_SEC: PackedFloat32Array = [
+	0.000, # 0: hips
+	0.026, # 1: spine
+	0.036, # 2: neck
+	0.040, # 3: head
+	0.044, # 4: shoulder_l
+	0.058, # 5: elbow_l
+	0.072, # 6: wrist_l
+	0.044, # 7: shoulder_r
+	0.058, # 8: elbow_r
+	0.072, # 9: wrist_r
+	0.000, # 10: hip_l
+	0.000, # 11: knee_l
+	0.000, # 12: ankle_l
+	0.000, # 13: hip_r
+	0.000, # 14: knee_r
+	0.000, # 15: ankle_r
 ]
 
 const CANONICAL_CLIP_IDS: Array[StringName] = [
@@ -86,6 +113,12 @@ var _current_clip: AnimClipData = null
 var _current_time_sec: float = 0.0
 var _playing: bool = true
 var _force_loop: bool = false
+var _breath_time_sec: float = 0.0
+var _springs_enabled: bool = true
+
+# Head Gaze Stabilization (locks eyes smoothly toward camera in Builder / hoop in gameplay)
+var _gaze_enabled: bool = false
+var _gaze_target_world: Vector3 = Vector3.ZERO
 
 # Independent Upper-Body Layer (spine, neck, head, shoulder/elbow/wrist L/R)
 var _upper_clip: AnimClipData = null
@@ -117,19 +150,32 @@ var _loco_sprint_blend: float = 0.0
 var _loco_slide_blend: float = 0.0
 var _loco_slide_dir: int = 0 # -1 = left, +1 = right
 
+# Second-order spring-damper channels (allocated ONCE in _ensure_buffers -> zero per-frame heap alloc!)
+var _spring_hips_pos: SpringSolver = null
+var _spring_hips_rot: SpringSolver = null
+var _spring_spine_rot: SpringSolver = null
+var _spring_sh_l: SpringSolver = null
+var _spring_sh_r: SpringSolver = null
+var _spring_el_l: SpringSolver = null
+var _spring_el_r: SpringSolver = null
+var _spring_wr_l: SpringSolver = null
+var _spring_wr_r: SpringSolver = null
+var _spring_gaze: SpringSolver = null
+
 # Pre-allocated scratch & cross-fade snapshot buffers (zero per-frame heap allocations)
 var _blend_elapsed_sec: float = 1.0
 var _blend_duration_sec: float = DEFAULT_BLEND_SEC
-var _prev_rotations: Array[Quaternion] = []
+var _prev_eulers: PackedVector3Array = PackedVector3Array()
 var _prev_hips_offset: Vector3 = Vector3.ZERO
 var _prev_hips_scale: Vector3 = Vector3.ONE
 var _prev_spine_scale: Vector3 = Vector3.ONE
 var _prev_head_scale: Vector3 = Vector3.ONE
-var _base_rotations: Array[Quaternion] = []
-var _loco_rotations_a: Array[Quaternion] = []
-var _loco_rotations_b: Array[Quaternion] = []
-var _upper_prev_rotations: Array[Quaternion] = []
-var _upper_rotations: Array[Quaternion] = []
+var _base_eulers: PackedVector3Array = PackedVector3Array()
+var _loco_eulers_a: PackedVector3Array = PackedVector3Array()
+var _loco_eulers_b: PackedVector3Array = PackedVector3Array()
+var _upper_prev_eulers: PackedVector3Array = PackedVector3Array()
+var _upper_eulers: PackedVector3Array = PackedVector3Array()
+var _curr_eulers: PackedVector3Array = PackedVector3Array()
 var _curr_rotations: Array[Quaternion] = []
 var _scratch_scales_a: PackedVector3Array = PackedVector3Array() # [hips_off, hips_sc, spine_sc, head_sc]
 var _scratch_scales_b: PackedVector3Array = PackedVector3Array()
@@ -153,6 +199,28 @@ func set_ball_rig(ball_rig: BallRig) -> void:
 	_ball_rig = ball_rig
 
 
+func set_springs_enabled(enabled: bool) -> void:
+	_springs_enabled = enabled
+
+
+func is_springs_enabled() -> bool:
+	return _springs_enabled
+
+
+func set_look_target_world(target_world: Vector3) -> void:
+	if target_world.is_finite():
+		_gaze_target_world = target_world
+		_gaze_enabled = true
+
+
+func clear_look_target() -> void:
+	_gaze_enabled = false
+
+
+func is_gaze_enabled() -> bool:
+	return _gaze_enabled
+
+
 func play(clip_id: StringName, blend_sec: float = DEFAULT_BLEND_SEC) -> void:
 	_ensure_buffers()
 	var clip: AnimClipData = get_clip(clip_id)
@@ -164,10 +232,12 @@ func play(clip_id: StringName, blend_sec: float = DEFAULT_BLEND_SEC) -> void:
 	_upper_weight_target = 0.0
 	_upper_blend_elapsed_sec = 1.0
 
+	var instant_cut: bool = true
 	if _rig != null and blend_sec > 0.001 and _current_clip != null:
 		_capture_current_pose()
 		_blend_duration_sec = clampf(blend_sec, 0.02, 0.40)
 		_blend_elapsed_sec = 0.0
+		instant_cut = false
 	else:
 		_blend_elapsed_sec = 1.0
 		_blend_duration_sec = 0.001
@@ -175,7 +245,7 @@ func play(clip_id: StringName, blend_sec: float = DEFAULT_BLEND_SEC) -> void:
 	_current_clip = clip
 	_current_time_sec = 0.0
 	_playing = true
-	_evaluate_and_apply()
+	_evaluate_and_apply(0.0, not instant_cut)
 
 
 func play_lower_body(clip_id: StringName, blend_sec: float = DEFAULT_BLEND_SEC) -> void:
@@ -184,10 +254,12 @@ func play_lower_body(clip_id: StringName, blend_sec: float = DEFAULT_BLEND_SEC) 
 	assert(clip != null, "Unknown lower-body animation clip: %s" % String(clip_id))
 
 	_locomotion_active = false
+	var instant_cut: bool = true
 	if _rig != null and blend_sec > 0.001 and _current_clip != null:
 		_capture_current_pose()
 		_blend_duration_sec = clampf(blend_sec, 0.02, 0.40)
 		_blend_elapsed_sec = 0.0
+		instant_cut = false
 	else:
 		_blend_elapsed_sec = 1.0
 		_blend_duration_sec = 0.001
@@ -195,7 +267,7 @@ func play_lower_body(clip_id: StringName, blend_sec: float = DEFAULT_BLEND_SEC) 
 	_current_clip = clip
 	_current_time_sec = 0.0
 	_playing = true
-	_evaluate_and_apply()
+	_evaluate_and_apply(0.0, not instant_cut)
 
 
 func play_upper_body(
@@ -224,7 +296,7 @@ func play_upper_body(
 	_upper_looping = clip.looping if looping_override < 0 else (looping_override != 0)
 	_upper_weight_target = clampf(weight, 0.0, 1.0)
 	_playing = true
-	_evaluate_and_apply()
+	_evaluate_and_apply(0.0, false)
 
 
 func clear_upper_body(blend_sec: float = DEFAULT_BLEND_SEC) -> void:
@@ -235,7 +307,7 @@ func clear_upper_body(blend_sec: float = DEFAULT_BLEND_SEC) -> void:
 		_upper_clip = null
 		_upper_weight_current = 0.0
 		_upper_weight_target = 0.0
-		_evaluate_and_apply()
+		_evaluate_and_apply(0.0, false)
 	else:
 		_upper_weight_target = 0.0
 		_upper_fade_rate = 1.0 / clampf(blend_sec, 0.05, 0.40)
@@ -303,7 +375,7 @@ func seek(time_sec: float) -> void:
 		return
 	_blend_elapsed_sec = _blend_duration_sec
 	_current_time_sec = clampf(time_sec, 0.0, _current_clip.duration_sec)
-	_evaluate_and_apply()
+	_evaluate_and_apply(0.0, false)
 
 
 func seek_upper(time_sec: float) -> void:
@@ -312,7 +384,7 @@ func seek_upper(time_sec: float) -> void:
 	_upper_blend_elapsed_sec = _upper_blend_duration_sec
 	_upper_weight_current = _upper_weight_target
 	_upper_time_sec = clampf(time_sec, 0.0, _upper_clip.duration_sec)
-	_evaluate_and_apply()
+	_evaluate_and_apply(0.0, false)
 
 
 func get_current_clip_id() -> StringName:
@@ -374,6 +446,7 @@ func step(dt: float) -> void:
 	if _current_clip == null and not _locomotion_active:
 		return
 	var clamped_dt: float = clampf(dt, 0.0, MAX_DELTA_SEC)
+	_breath_time_sec += clamped_dt
 
 	if _locomotion_active:
 		_update_locomotion_state(clamped_dt)
@@ -404,39 +477,72 @@ func step(dt: float) -> void:
 			_upper_clip = null
 			_upper_weight_current = 0.0
 
-	_evaluate_and_apply()
+	_evaluate_and_apply(clamped_dt, clamped_dt > 0.00001)
 
 
 func _ensure_buffers() -> void:
 	if _buffers_ready:
 		return
 	_buffers_ready = true
-	_prev_rotations.resize(PlayerRig.JOINT_COUNT)
-	_base_rotations.resize(PlayerRig.JOINT_COUNT)
-	_loco_rotations_a.resize(PlayerRig.JOINT_COUNT)
-	_loco_rotations_b.resize(PlayerRig.JOINT_COUNT)
-	_upper_prev_rotations.resize(PlayerRig.JOINT_COUNT)
-	_upper_rotations.resize(PlayerRig.JOINT_COUNT)
+	_prev_eulers.resize(PlayerRig.JOINT_COUNT)
+	_base_eulers.resize(PlayerRig.JOINT_COUNT)
+	_loco_eulers_a.resize(PlayerRig.JOINT_COUNT)
+	_loco_eulers_b.resize(PlayerRig.JOINT_COUNT)
+	_upper_prev_eulers.resize(PlayerRig.JOINT_COUNT)
+	_upper_eulers.resize(PlayerRig.JOINT_COUNT)
+	_curr_eulers.resize(PlayerRig.JOINT_COUNT)
 	_curr_rotations.resize(PlayerRig.JOINT_COUNT)
 	for i: int in range(PlayerRig.JOINT_COUNT):
-		_prev_rotations[i] = Quaternion.IDENTITY
-		_base_rotations[i] = Quaternion.IDENTITY
-		_loco_rotations_a[i] = Quaternion.IDENTITY
-		_loco_rotations_b[i] = Quaternion.IDENTITY
-		_upper_prev_rotations[i] = Quaternion.IDENTITY
-		_upper_rotations[i] = Quaternion.IDENTITY
+		_prev_eulers[i] = Vector3.ZERO
+		_base_eulers[i] = Vector3.ZERO
+		_loco_eulers_a[i] = Vector3.ZERO
+		_loco_eulers_b[i] = Vector3.ZERO
+		_upper_prev_eulers[i] = Vector3.ZERO
+		_upper_eulers[i] = Vector3.ZERO
+		_curr_eulers[i] = Vector3.ZERO
 		_curr_rotations[i] = Quaternion.IDENTITY
 	_scratch_scales_a.resize(4)
 	_scratch_scales_b.resize(4)
 	_scratch_scales_upper.resize(4)
+
+	# Configure biomechanically tuned second-order springs (zero per-frame allocations!)
+	# - Hips weight: responsive vertical launch + subtle elastic landing compression overshoot
+	# - Spine & shoulders: ~40-65ms rotational lag behind hips + soft settle
+	# - Elbows & wrists: whippy athletic release & gooseneck follow-through snap
+	# - Head gaze: critically-damped eye-lock stabilization
+	_spring_hips_pos = SpringSolver.new(6.2, 0.70, 1.45)
+	_spring_hips_rot = SpringSolver.new(6.2, 0.72, 0.65)
+	_spring_spine_rot = SpringSolver.new(4.8, 0.68, 0.20)
+	_spring_sh_l = SpringSolver.new(5.4, 0.66, 0.30)
+	_spring_sh_r = SpringSolver.new(5.4, 0.66, 0.30)
+	_spring_el_l = SpringSolver.new(7.0, 0.58, 0.85)
+	_spring_el_r = SpringSolver.new(7.0, 0.58, 0.85)
+	_spring_wr_l = SpringSolver.new(9.2, 0.50, 1.15)
+	_spring_wr_r = SpringSolver.new(9.2, 0.50, 1.15)
+	_spring_gaze = SpringSolver.new(4.2, 0.88, 0.35)
+
 	assert(LOWER_BODY_MASK.size() == PlayerRig.JOINT_COUNT, "LOWER_BODY_MASK must cover all 16 joints")
+	assert(KINEMATIC_LAG_SEC.size() == PlayerRig.JOINT_COUNT, "KINEMATIC_LAG_SEC must cover all 16 joints")
+
+
+func _reset_springs_to_current(hips_off: Vector3) -> void:
+	_spring_hips_pos.reset_vec3(hips_off)
+	_spring_hips_rot.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_HIPS])
+	_spring_spine_rot.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SPINE])
+	_spring_sh_l.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_L])
+	_spring_sh_r.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_R])
+	_spring_el_l.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_L])
+	_spring_el_r.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_R])
+	_spring_wr_l.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_WRIST_L])
+	_spring_wr_r.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_WRIST_R])
+	_spring_gaze.reset_vec3(Vector3.ZERO)
 
 
 func _capture_current_pose() -> void:
 	if _rig == null or _rig.get_metrics() == null:
 		return
 	for i: int in range(PlayerRig.JOINT_COUNT):
-		_prev_rotations[i] = _rig.get_joint_by_index(i).quaternion
+		_prev_eulers[i] = _curr_eulers[i]
 	var hips: Node3D = _rig.get_joint_by_index(CharacterMeshBuilder.BONE_HIPS)
 	var spine: Node3D = _rig.get_joint_by_index(CharacterMeshBuilder.BONE_SPINE)
 	var head: Node3D = _rig.get_joint_by_index(CharacterMeshBuilder.BONE_HEAD)
@@ -450,7 +556,7 @@ func _capture_current_upper_pose() -> void:
 	if _rig == null or _rig.get_metrics() == null:
 		return
 	for i: int in range(PlayerRig.JOINT_COUNT):
-		_upper_prev_rotations[i] = _rig.get_joint_by_index(i).quaternion
+		_upper_prev_eulers[i] = _curr_eulers[i]
 	_upper_prev_spine_scale = _rig.get_joint_by_index(CharacterMeshBuilder.BONE_SPINE).scale
 	_upper_prev_head_scale = _rig.get_joint_by_index(CharacterMeshBuilder.BONE_HEAD).scale
 
@@ -529,24 +635,50 @@ func _update_locomotion_state(dt: float) -> void:
 	_loco_bank_pitch_deg = lerpf(_loco_bank_pitch_deg, target_pitch, bank_damp)
 
 
-func _sample_clip_into(
+func _sample_joint_euler_at_time(
+	kfs: Array[AnimKeyframeData],
+	kf_count: int,
+	j_name: StringName,
+	sample_t: float
+) -> Vector3:
+	var kf_a: AnimKeyframeData = kfs[0]
+	var kf_b: AnimKeyframeData = kfs[1]
+	if sample_t >= kfs[kf_count - 1].time_sec:
+		kf_a = kfs[kf_count - 2]
+		kf_b = kfs[kf_count - 1]
+	else:
+		for idx: int in range(kf_count - 1):
+			if sample_t >= kfs[idx].time_sec and sample_t <= kfs[idx + 1].time_sec:
+				kf_a = kfs[idx]
+				kf_b = kfs[idx + 1]
+				break
+	var span: float = maxf(kf_b.time_sec - kf_a.time_sec, 0.0001)
+	var raw_u: float = clampf((sample_t - kf_a.time_sec) / span, 0.0, 1.0)
+	var curve_u: float = AnimKeyframeData.evaluate_ease(kf_b.ease_profile, raw_u)
+	var deg_a: Vector3 = kf_a.joint_rotations_deg.get(j_name, Vector3.ZERO)
+	var deg_b: Vector3 = kf_b.joint_rotations_deg.get(j_name, Vector3.ZERO)
+	return deg_a + (deg_b - deg_a) * curve_u
+
+
+func _sample_clip_eulers_into(
 	clip: AnimClipData,
 	time_sec: float,
 	h_scale_factor: float,
-	out_rotations: Array[Quaternion],
+	out_eulers: PackedVector3Array,
 	out_scales: PackedVector3Array
 ) -> void:
 	var kfs: Array[AnimKeyframeData] = clip.keyframes
 	var kf_count: int = kfs.size()
 	if kf_count < 2:
 		for i: int in range(PlayerRig.JOINT_COUNT):
-			out_rotations[i] = Quaternion.IDENTITY
+			out_eulers[i] = Vector3.ZERO
 		out_scales[0] = Vector3.ZERO
 		out_scales[1] = Vector3.ONE
 		out_scales[2] = Vector3.ONE
 		out_scales[3] = Vector3.ONE
 		return
 
+	# Root hips offset & squash/stretch sampled at zero lag (ground-force initiator!)
 	var kf_a: AnimKeyframeData = kfs[0]
 	var kf_b: AnimKeyframeData = kfs[1]
 	if time_sec >= kfs[kf_count - 1].time_sec:
@@ -560,78 +692,85 @@ func _sample_clip_into(
 				break
 
 	var span: float = maxf(kf_b.time_sec - kf_a.time_sec, 0.0001)
-	var u: float = clampf((time_sec - kf_a.time_sec) / span, 0.0, 1.0)
-	var ease_u: float = u * u * (3.0 - 2.0 * u)
+	var raw_u: float = clampf((time_sec - kf_a.time_sec) / span, 0.0, 1.0)
+	var curve_u: float = AnimKeyframeData.evaluate_ease(kf_b.ease_profile, raw_u)
+	var clamped_scale_u: float = clampf(curve_u, 0.0, 1.08)
 
-	out_scales[0] = kf_a.hips_offset.lerp(kf_b.hips_offset, ease_u) * h_scale_factor
-	out_scales[1] = kf_a.hips_scale.lerp(kf_b.hips_scale, ease_u)
-	out_scales[2] = kf_a.spine_scale.lerp(kf_b.spine_scale, ease_u)
-	out_scales[3] = kf_a.head_scale.lerp(kf_b.head_scale, ease_u)
+	out_scales[0] = (kf_a.hips_offset + (kf_b.hips_offset - kf_a.hips_offset) * curve_u) * h_scale_factor
+	out_scales[1] = kf_a.hips_scale + (kf_b.hips_scale - kf_a.hips_scale) * clamped_scale_u
+	out_scales[2] = kf_a.spine_scale + (kf_b.spine_scale - kf_a.spine_scale) * clamped_scale_u
+	out_scales[3] = kf_a.head_scale + (kf_b.head_scale - kf_a.head_scale) * clamped_scale_u
+
+	var dur: float = maxf(clip.duration_sec, 0.01)
+	var lag_scale: float = clip.kinematic_lag_scale
+	var wraps: bool = clip.looping
 
 	for i: int in range(PlayerRig.JOINT_COUNT):
 		var j_name: StringName = StringName(BodyTypeData.JOINT_NAMES[i])
-		var deg_a: Vector3 = kf_a.joint_rotations_deg.get(j_name, Vector3.ZERO)
-		var deg_b: Vector3 = kf_b.joint_rotations_deg.get(j_name, Vector3.ZERO)
-		var q_a: Quaternion = Quaternion.from_euler(deg_a * (PI / 180.0))
-		var q_b: Quaternion = Quaternion.from_euler(deg_b * (PI / 180.0))
-		out_rotations[i] = q_a.slerp(q_b, ease_u)
+		var lag_sec: float = KINEMATIC_LAG_SEC[i] * lag_scale
+		if lag_sec <= 0.0001:
+			var deg_a: Vector3 = kf_a.joint_rotations_deg.get(j_name, Vector3.ZERO)
+			var deg_b: Vector3 = kf_b.joint_rotations_deg.get(j_name, Vector3.ZERO)
+			out_eulers[i] = deg_a + (deg_b - deg_a) * curve_u
+		else:
+			var j_time: float = fposmod(time_sec - lag_sec, dur) if wraps else clampf(time_sec - lag_sec, 0.0, dur)
+			out_eulers[i] = _sample_joint_euler_at_time(kfs, kf_count, j_name, j_time)
 
 
 func _evaluate_locomotion_base(h_scale_factor: float) -> void:
 	var idle_clip: AnimClipData = get_clip(&"idle")
 	var idle_t: float = fposmod(_current_time_sec, maxf(idle_clip.duration_sec, 0.1))
-	_sample_clip_into(idle_clip, idle_t, h_scale_factor, _base_rotations, _scratch_scales_a)
+	_sample_clip_eulers_into(idle_clip, idle_t, h_scale_factor, _base_eulers, _scratch_scales_a)
 
 	if _loco_slide_blend > 0.005:
 		var slide_id: StringName = &"def_slide_l" if _loco_slide_dir < 0 else &"def_slide_r"
 		var slide_clip: AnimClipData = get_clip(slide_id)
-		_sample_clip_into(slide_clip, _loco_phase * slide_clip.duration_sec, h_scale_factor, _loco_rotations_a, _scratch_scales_b)
+		_sample_clip_eulers_into(slide_clip, _loco_phase * slide_clip.duration_sec, h_scale_factor, _loco_eulers_a, _scratch_scales_b)
 		for i: int in range(PlayerRig.JOINT_COUNT):
-			_base_rotations[i] = _base_rotations[i].slerp(_loco_rotations_a[i], _loco_slide_blend)
+			_base_eulers[i] = _base_eulers[i].lerp(_loco_eulers_a[i], _loco_slide_blend)
 		for s_i: int in range(4):
 			_scratch_scales_a[s_i] = _scratch_scales_a[s_i].lerp(_scratch_scales_b[s_i], _loco_slide_blend)
 	elif _loco_jog_blend > 0.005:
 		var jog_clip: AnimClipData = get_clip(&"jog")
-		_sample_clip_into(jog_clip, _loco_phase * jog_clip.duration_sec, h_scale_factor, _loco_rotations_a, _scratch_scales_b)
+		_sample_clip_eulers_into(jog_clip, _loco_phase * jog_clip.duration_sec, h_scale_factor, _loco_eulers_a, _scratch_scales_b)
 		if _loco_sprint_blend > 0.005:
 			var spr_clip: AnimClipData = get_clip(&"sprint")
 			var tmp_hips_off: Vector3 = _scratch_scales_b[0]
 			var tmp_hips_sc: Vector3 = _scratch_scales_b[1]
 			var tmp_spine_sc: Vector3 = _scratch_scales_b[2]
 			var tmp_head_sc: Vector3 = _scratch_scales_b[3]
-			_sample_clip_into(spr_clip, _loco_phase * spr_clip.duration_sec, h_scale_factor, _loco_rotations_b, _scratch_scales_b)
+			_sample_clip_eulers_into(spr_clip, _loco_phase * spr_clip.duration_sec, h_scale_factor, _loco_eulers_b, _scratch_scales_b)
 			for i: int in range(PlayerRig.JOINT_COUNT):
-				_loco_rotations_a[i] = _loco_rotations_a[i].slerp(_loco_rotations_b[i], _loco_sprint_blend)
+				_loco_eulers_a[i] = _loco_eulers_a[i].lerp(_loco_eulers_b[i], _loco_sprint_blend)
 			_scratch_scales_b[0] = tmp_hips_off.lerp(_scratch_scales_b[0], _loco_sprint_blend)
 			_scratch_scales_b[1] = tmp_hips_sc.lerp(_scratch_scales_b[1], _loco_sprint_blend)
 			_scratch_scales_b[2] = tmp_spine_sc.lerp(_scratch_scales_b[2], _loco_sprint_blend)
 			_scratch_scales_b[3] = tmp_head_sc.lerp(_scratch_scales_b[3], _loco_sprint_blend)
 		for i: int in range(PlayerRig.JOINT_COUNT):
-			_base_rotations[i] = _base_rotations[i].slerp(_loco_rotations_a[i], _loco_jog_blend)
+			_base_eulers[i] = _base_eulers[i].lerp(_loco_eulers_a[i], _loco_jog_blend)
 		for s_i: int in range(4):
 			_scratch_scales_a[s_i] = _scratch_scales_a[s_i].lerp(_scratch_scales_b[s_i], _loco_jog_blend)
 
 	# Apply damped hip/torso banking into acceleration and turns
 	if absf(_loco_bank_roll_deg) > 0.05 or absf(_loco_bank_pitch_deg) > 0.05:
-		var hip_bank: Quaternion = Quaternion.from_euler(Vector3(0.0, 0.0, deg_to_rad(_loco_bank_roll_deg * 0.55)))
-		var spine_bank: Quaternion = Quaternion.from_euler(Vector3(deg_to_rad(_loco_bank_pitch_deg), 0.0, deg_to_rad(_loco_bank_roll_deg * 0.70)))
-		_base_rotations[CharacterMeshBuilder.BONE_HIPS] = (_base_rotations[CharacterMeshBuilder.BONE_HIPS] * hip_bank).normalized()
-		_base_rotations[CharacterMeshBuilder.BONE_SPINE] = (_base_rotations[CharacterMeshBuilder.BONE_SPINE] * spine_bank).normalized()
+		_base_eulers[CharacterMeshBuilder.BONE_HIPS] += Vector3(0.0, 0.0, _loco_bank_roll_deg * 0.55)
+		_base_eulers[CharacterMeshBuilder.BONE_SPINE] += Vector3(_loco_bank_pitch_deg, 0.0, _loco_bank_roll_deg * 0.70)
 
 
-func _evaluate_and_apply() -> void:
+func _evaluate_and_apply(dt: float, run_dynamics: bool) -> void:
 	if _rig == null or _rig.get_metrics() == null:
 		return
 	if not _locomotion_active and _current_clip == null:
 		return
 
-	var h_scale_factor: float = _rig.get_metrics().h_scale
+	var m: CharacterMeshBuilder.RigMetrics = _rig.get_metrics()
+	var h_scale_factor: float = m.h_scale
 
 	# 1) Evaluate Base / Lower-Body Pose (either velocity-driven locomotion or active clip)
 	if _locomotion_active:
 		_evaluate_locomotion_base(h_scale_factor)
 	else:
-		_sample_clip_into(_current_clip, _current_time_sec, h_scale_factor, _base_rotations, _scratch_scales_a)
+		_sample_clip_eulers_into(_current_clip, _current_time_sec, h_scale_factor, _base_eulers, _scratch_scales_a)
 
 	var target_hips_off: Vector3 = _scratch_scales_a[0]
 	var target_hips_scale: Vector3 = _scratch_scales_a[1]
@@ -642,10 +781,10 @@ func _evaluate_and_apply() -> void:
 	var smooth_blend: float = blend_w * blend_w * (3.0 - 2.0 * blend_w)
 
 	for i: int in range(PlayerRig.JOINT_COUNT):
-		var q_eval: Quaternion = _base_rotations[i]
+		var e_eval: Vector3 = _base_eulers[i]
 		if smooth_blend < 0.999:
-			q_eval = _prev_rotations[i].slerp(q_eval, smooth_blend)
-		_curr_rotations[i] = q_eval
+			e_eval = _prev_eulers[i].lerp(e_eval, smooth_blend)
+		_curr_eulers[i] = e_eval
 
 	var final_hips_off: Vector3 = _prev_hips_offset.lerp(target_hips_off, smooth_blend) if smooth_blend < 0.999 else target_hips_off
 	var final_hips_scale: Vector3 = _prev_hips_scale.lerp(target_hips_scale, smooth_blend) if smooth_blend < 0.999 else target_hips_scale
@@ -654,28 +793,69 @@ func _evaluate_and_apply() -> void:
 
 	# 2) Composite Independent Upper-Body Layer onto upper 9 joints (spine, neck, head, arms)
 	if _upper_clip != null and _upper_weight_current > 0.001:
-		_sample_clip_into(_upper_clip, _upper_time_sec, h_scale_factor, _upper_rotations, _scratch_scales_upper)
+		_sample_clip_eulers_into(_upper_clip, _upper_time_sec, h_scale_factor, _upper_eulers, _scratch_scales_upper)
 		var u_blend: float = clampf(_upper_blend_elapsed_sec / maxf(_upper_blend_duration_sec, 0.0001), 0.0, 1.0)
 		var u_smooth: float = u_blend * u_blend * (3.0 - 2.0 * u_blend)
 		var layer_w: float = clampf(_upper_weight_current, 0.0, 1.0)
 
 		for i: int in range(PlayerRig.JOINT_COUNT):
 			if LOWER_BODY_MASK[i] == 0:
-				var q_up: Quaternion = _upper_rotations[i]
+				var e_up: Vector3 = _upper_eulers[i]
 				if u_smooth < 0.999:
-					q_up = _upper_prev_rotations[i].slerp(q_up, u_smooth)
-				_curr_rotations[i] = _curr_rotations[i].slerp(q_up, layer_w)
+					e_up = _upper_prev_eulers[i].lerp(e_up, u_smooth)
+				_curr_eulers[i] = _curr_eulers[i].lerp(e_up, layer_w)
 
 		var u_spine_sc: Vector3 = _upper_prev_spine_scale.lerp(_scratch_scales_upper[2], u_smooth) if u_smooth < 0.999 else _scratch_scales_upper[2]
 		var u_head_sc: Vector3 = _upper_prev_head_scale.lerp(_scratch_scales_upper[3], u_smooth) if u_smooth < 0.999 else _scratch_scales_upper[3]
 		final_spine_scale = final_spine_scale.lerp(u_spine_sc, layer_w)
 		final_head_scale = final_head_scale.lerp(u_head_sc, layer_w)
 
-	# 3) Apply final 16 joint transforms cleanly (never mutating non-hip joint positions so bone lengths stay exact!)
+	# 3) Continuous subtle micro-breathing & organic shoulder/head sway (only when stepping live)
+	var is_grounded_pose: bool = final_hips_off.y <= 0.025 * h_scale_factor
+	if run_dynamics and dt > 0.00001:
+		var breath_a: float = sin(_breath_time_sec * 1.85)
+		var breath_b: float = sin(_breath_time_sec * 2.95 + 1.1)
+		var breath_c: float = cos(_breath_time_sec * 1.25 + 0.4)
+		var active_clip_id: StringName = get_current_clip_id()
+		var rest_amp: float = 1.0 if (active_clip_id == &"idle" or active_clip_id == &"builder_idle" or active_clip_id == &"dejected") else 0.45
+		_curr_eulers[CharacterMeshBuilder.BONE_SPINE] += Vector3(breath_a * 1.1 * rest_amp, breath_c * 0.9 * rest_amp, breath_b * 0.7 * rest_amp)
+		_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_L] += Vector3(breath_b * 1.2 * rest_amp, 0.0, -breath_a * 1.3 * rest_amp)
+		_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_R] += Vector3(-breath_b * 1.1 * rest_amp, 0.0, breath_a * 1.2 * rest_amp)
+		_curr_eulers[CharacterMeshBuilder.BONE_HEAD] += Vector3(breath_a * 0.8 * rest_amp, breath_c * 1.4 * rest_amp, breath_b * 0.9 * rest_amp)
+		var chest_expand: float = 1.0 + breath_a * 0.007 * rest_amp
+		final_spine_scale = Vector3(final_spine_scale.x * chest_expand, final_spine_scale.y * (1.0 + breath_a * 0.004 * rest_amp), final_spine_scale.z * chest_expand)
+
+	# 4) Second-order spring-damper dynamics (real athletic weight, torso lag & whippy wrists!)
+	if _springs_enabled and run_dynamics and dt > 0.00001:
+		final_hips_off = _spring_hips_pos.step_vec3(final_hips_off, dt)
+		_curr_eulers[CharacterMeshBuilder.BONE_HIPS] = _spring_hips_rot.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_HIPS], dt)
+		_curr_eulers[CharacterMeshBuilder.BONE_SPINE] = _spring_spine_rot.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SPINE], dt)
+		_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_L] = _spring_sh_l.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_L], dt)
+		_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_R] = _spring_sh_r.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_R], dt)
+		_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_L] = _spring_el_l.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_L], dt)
+		_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_R] = _spring_el_r.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_R], dt)
+		_curr_eulers[CharacterMeshBuilder.BONE_WRIST_L] = _spring_wr_l.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_WRIST_L], dt)
+		_curr_eulers[CharacterMeshBuilder.BONE_WRIST_R] = _spring_wr_r.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_WRIST_R], dt)
+	else:
+		_reset_springs_to_current(final_hips_off)
+
+	# 5) Head Gaze Stabilization (counter-rotates neck & head smoothly toward camera / hoop!)
+	if _gaze_enabled and run_dynamics and dt > 0.00001:
+		var gaze_w: float = _current_clip.gaze_weight if _current_clip != null else 0.75
+		if _upper_clip != null and _upper_weight_current > 0.05:
+			gaze_w = lerpf(gaze_w, _upper_clip.gaze_weight, _upper_weight_current)
+		var target_gaze_deg: Vector3 = _compute_gaze_counter_rotation_deg(m, final_hips_off, gaze_w)
+		var smooth_gaze_deg: Vector3 = _spring_gaze.step_vec3(target_gaze_deg, dt)
+		_curr_eulers[CharacterMeshBuilder.BONE_NECK] += smooth_gaze_deg * 0.35
+		_curr_eulers[CharacterMeshBuilder.BONE_HEAD] += smooth_gaze_deg * 0.65
+
+	# 6) Convert final continuous Eulers to normalized Quaternions & apply to all 16 joints
 	for i: int in range(PlayerRig.JOINT_COUNT):
+		var q_final: Quaternion = Quaternion.from_euler(_curr_eulers[i] * DEG_TO_RAD).normalized()
+		_curr_rotations[i] = q_final
 		var joint: Node3D = _rig.get_joint_by_index(i)
 		joint.position = _rig.get_joint_rest_position(i)
-		joint.quaternion = _curr_rotations[i].normalized()
+		joint.quaternion = q_final
 		joint.scale = Vector3.ONE
 
 	var hips_node: Node3D = _rig.get_joint_by_index(CharacterMeshBuilder.BONE_HIPS)
@@ -686,7 +866,10 @@ func _evaluate_and_apply() -> void:
 	spine_node.scale = final_spine_scale
 	head_node.scale = final_head_scale
 
-	# 4) Drive BallRig IK-lite from Upper-Body clip if active with ball, else from Base clip
+	# 7) Analytical Foot-Floor Outsole Grounding Clamp (plants grounded sneakers cleanly at Y = 0.0!)
+	_apply_foot_floor_grounding(m, hips_node, is_grounded_pose)
+
+	# 8) Drive BallRig IK-lite from Upper-Body clip if active with ball, else from Base clip
 	if _ball_rig != null:
 		var ball_clip: AnimClipData = _current_clip
 		var ball_t: float = _current_time_sec
@@ -707,6 +890,116 @@ func _evaluate_and_apply() -> void:
 
 	# Unconditionally lock all 16 Skeleton3D bone poses & spine glyph attachment to Node3D joints!
 	_rig.sync_skeleton_from_joints()
+
+
+func _compute_gaze_counter_rotation_deg(
+	m: CharacterMeshBuilder.RigMetrics,
+	hips_off: Vector3,
+	clip_gaze_w: float
+) -> Vector3:
+	if clip_gaze_w <= 0.01:
+		return Vector3.ZERO
+	var rig_xf: Transform3D = _rig.global_transform if _rig.is_inside_tree() else _rig.transform
+	var q_hips: Quaternion = Quaternion.from_euler(_curr_eulers[CharacterMeshBuilder.BONE_HIPS] * DEG_TO_RAD)
+	var q_spine: Quaternion = Quaternion.from_euler(_curr_eulers[CharacterMeshBuilder.BONE_SPINE] * DEG_TO_RAD)
+	var xf_hips: Transform3D = Transform3D(Basis(q_hips), m.joint_rest_locals[CharacterMeshBuilder.BONE_HIPS] + hips_off)
+	var xf_spine: Transform3D = xf_hips * Transform3D(Basis(q_spine), m.joint_rest_locals[CharacterMeshBuilder.BONE_SPINE])
+	var spine_world: Transform3D = rig_xf * xf_spine
+
+	var head_local_center: Vector3 = (
+		m.joint_rest_locals[CharacterMeshBuilder.BONE_NECK]
+		+ m.joint_rest_locals[CharacterMeshBuilder.BONE_HEAD]
+		+ Vector3(0.0, m.head_h * 0.55, 0.0)
+	)
+	var head_world: Vector3 = spine_world * head_local_center
+	var to_target: Vector3 = _gaze_target_world - head_world
+	if to_target.length_squared() < 0.04:
+		return Vector3.ZERO
+
+	var local_dir: Vector3 = (spine_world.basis.orthonormalized().inverse() * to_target).normalized()
+	# Rig forward is -Z, left is -X, up is +Y:
+	var yaw_deg: float = atan2(-local_dir.x, -local_dir.z) * RAD_TO_DEG
+	var pitch_deg: float = asin(clampf(local_dir.y, -0.85, 0.85)) * RAD_TO_DEG
+
+	# Smoothly attenuate gaze when target falls behind player (e.g., flipped to back jersey view)
+	var hemi_w: float = 1.0 - _smoothstep(62.0, 96.0, absf(yaw_deg))
+	var eff_w: float = clip_gaze_w * hemi_w
+	if eff_w <= 0.005:
+		return Vector3.ZERO
+
+	# Subtract existing animated neck+head angles so eyes lock smoothly onto target without double-rotating
+	var cur_nh: Vector3 = _curr_eulers[CharacterMeshBuilder.BONE_NECK] + _curr_eulers[CharacterMeshBuilder.BONE_HEAD]
+	var desired_yaw: float = clampf(yaw_deg, -38.0, 38.0) - cur_nh.y
+	var desired_pitch: float = clampf(pitch_deg, -20.0, 24.0) - cur_nh.x
+	return Vector3(
+		clampf(desired_pitch, -26.0, 26.0) * eff_w,
+		clampf(desired_yaw, -40.0, 40.0) * eff_w,
+		0.0
+	)
+
+
+func _apply_foot_floor_grounding(
+	m: CharacterMeshBuilder.RigMetrics,
+	hips_node: Node3D,
+	is_grounded_pose: bool
+) -> void:
+	## Computes exact minimum sneaker outsole vertex Y across both ankles in rig-local space
+	## (matching CharacterMeshBuilder._build_high_top_sneaker) and clamps grounded frames to Y = 0.0.
+	var xf_hips: Transform3D = Transform3D(Basis(hips_node.quaternion).scaled(hips_node.scale), hips_node.position)
+
+	var xf_hip_l: Transform3D = xf_hips * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_HIP_L]), m.joint_rest_locals[CharacterMeshBuilder.BONE_HIP_L])
+	var xf_knee_l: Transform3D = xf_hip_l * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_KNEE_L]), m.joint_rest_locals[CharacterMeshBuilder.BONE_KNEE_L])
+	var xf_ankle_l: Transform3D = xf_knee_l * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_ANKLE_L]), m.joint_rest_locals[CharacterMeshBuilder.BONE_ANKLE_L])
+
+	var xf_hip_r: Transform3D = xf_hips * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_HIP_R]), m.joint_rest_locals[CharacterMeshBuilder.BONE_HIP_R])
+	var xf_knee_r: Transform3D = xf_hip_r * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_KNEE_R]), m.joint_rest_locals[CharacterMeshBuilder.BONE_KNEE_R])
+	var xf_ankle_r: Transform3D = xf_knee_r * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_ANKLE_R]), m.joint_rest_locals[CharacterMeshBuilder.BONE_ANKLE_R])
+
+	var hs: float = m.h_scale
+	var sole_y: float = -m.joint_rest_globals[CharacterMeshBuilder.BONE_ANKLE_L].y
+	var foot_w: float = 0.132 * hs * 1.07 * 0.5
+	var foot_l: float = 0.308 * hs * 1.05 * 0.5
+	var foot_z: float = -0.058 * hs
+	var hw_in: float = foot_w * 0.74
+	var hl_in: float = foot_l * 0.74
+	var toe_z: float = foot_z - foot_l
+	var heel_z: float = foot_z + foot_l
+	var mid_f_z: float = foot_z - hl_in
+	var mid_b_z: float = foot_z + hl_in
+
+	var min_y: float = minf(
+		_min_sole_y_for_ankle(xf_ankle_l, sole_y, hw_in, foot_w, toe_z, heel_z, mid_f_z, mid_b_z),
+		_min_sole_y_for_ankle(xf_ankle_r, sole_y, hw_in, foot_w, toe_z, heel_z, mid_f_z, mid_b_z)
+	)
+
+	if is_grounded_pose:
+		# Snap lowest shoe contact cleanly to court plane Y = 0.0 (zero hovering, zero floor sinking!)
+		var shift_y: float = clampf(-min_y, -0.22 * hs, 0.26 * hs)
+		hips_node.position.y += shift_y
+	elif min_y < 0.0:
+		# Airborne frames: never let shoes dip below hardwood plane
+		hips_node.position.y += minf(-min_y, 0.26 * hs)
+
+
+static func _min_sole_y_for_ankle(
+	xf: Transform3D,
+	sy: float,
+	hw_in: float,
+	hw_out: float,
+	toe_z: float,
+	heel_z: float,
+	mid_f_z: float,
+	mid_b_z: float
+) -> float:
+	var m_y: float = (xf * Vector3(-hw_in, sy, toe_z)).y
+	m_y = minf(m_y, (xf * Vector3(hw_in, sy, toe_z)).y)
+	m_y = minf(m_y, (xf * Vector3(-hw_in, sy, heel_z)).y)
+	m_y = minf(m_y, (xf * Vector3(hw_in, sy, heel_z)).y)
+	m_y = minf(m_y, (xf * Vector3(-hw_out, sy, mid_f_z)).y)
+	m_y = minf(m_y, (xf * Vector3(hw_out, sy, mid_f_z)).y)
+	m_y = minf(m_y, (xf * Vector3(-hw_out, sy, mid_b_z)).y)
+	m_y = minf(m_y, (xf * Vector3(hw_out, sy, mid_b_z)).y)
+	return m_y
 
 
 static func _smoothstep(edge0: float, edge1: float, x: float) -> float:
@@ -781,907 +1074,1195 @@ static func _register(clip: AnimClipData) -> void:
 
 
 static func _build_idle() -> AnimClipData:
-	# Athletic bent-knee poised basketball stance (live, ready on hardwood — IK-lite strictly OFF!)
+	# Asymmetric NBA 2K triple-threat ready stance (staggered lead/trail feet, contra-body hips/spine,
+	# trail heel light on ball of foot, live knees — IK-lite strictly OFF!)
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"idle"
 	c.duration_sec = 1.60
 	c.looping = true
 	c.ball_mode = BallRig.MODE_NONE
+	c.kinematic_lag_scale = 0.75
+	c.gaze_weight = 0.80
 
 	var pose_a: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(-3.0, -5.0, 0.0),
-		&"spine": Vector3(-9.0, 4.0, 0.0),
-		&"head": Vector3(6.0, 2.0, 0.0),
-		&"hip_l": Vector3(24.0, 0.0, -7.0),
-		&"knee_l": Vector3(-42.0, 0.0, 0.0),
-		&"ankle_l": Vector3(18.0, 0.0, 4.0),
-		&"hip_r": Vector3(16.0, 0.0, 7.0),
-		&"knee_r": Vector3(-34.0, 0.0, 0.0),
+		&"hips": Vector3(-3.0, -14.0, -2.0),
+		&"spine": Vector3(-11.0, 12.0, 2.0),
+		&"neck": Vector3(4.0, 2.0, 0.0),
+		&"head": Vector3(6.0, 2.0, -1.5),
+		&"hip_l": Vector3(34.0, 4.0, -8.0),   # Lead foot stepped forward & planted flat (shin -14 + ankle +14 = 0)
+		&"knee_l": Vector3(-48.0, 0.0, 0.0),
+		&"ankle_l": Vector3(14.0, 0.0, 4.0),
+		&"hip_r": Vector3(18.0, -5.0, 9.0),   # Trail foot back & poised on ball of foot (shin -26 + ankle +18 = -8)
+		&"knee_r": Vector3(-44.0, 0.0, 0.0),
 		&"ankle_r": Vector3(18.0, 0.0, -4.0),
-		&"shoulder_l": Vector3(16.0, 0.0, -14.0),
-		&"elbow_l": Vector3(44.0, 0.0, 12.0),
-		&"shoulder_r": Vector3(18.0, 0.0, 14.0),
-		&"elbow_r": Vector3(52.0, 0.0, -12.0),
+		&"shoulder_l": Vector3(20.0, 0.0, -16.0),
+		&"elbow_l": Vector3(48.0, 0.0, 14.0),
+		&"wrist_l": Vector3(6.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(14.0, 0.0, 18.0),
+		&"elbow_r": Vector3(60.0, 0.0, -14.0),
+		&"wrist_r": Vector3(-8.0, 0.0, 0.0),
 	}
 	var pose_b: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(-4.0, -2.0, 0.0),
-		&"spine": Vector3(-11.0, 1.0, 0.0),
-		&"head": Vector3(7.0, -3.0, 0.0),
-		&"hip_l": Vector3(28.0, 0.0, -8.0),
-		&"knee_l": Vector3(-48.0, 0.0, 0.0),
-		&"ankle_l": Vector3(20.0, 0.0, 4.0),
-		&"hip_r": Vector3(20.0, 0.0, 8.0),
-		&"knee_r": Vector3(-40.0, 0.0, 0.0),
-		&"ankle_r": Vector3(20.0, 0.0, -4.0),
-		&"shoulder_l": Vector3(20.0, 0.0, -18.0),
-		&"elbow_l": Vector3(50.0, 0.0, 14.0),
-		&"shoulder_r": Vector3(20.0, 0.0, 16.0),
-		&"elbow_r": Vector3(56.0, 0.0, -14.0),
+		&"hips": Vector3(-5.0, -9.0, 2.0),
+		&"spine": Vector3(-13.0, 9.0, -2.0),
+		&"neck": Vector3(5.0, 0.0, 0.0),
+		&"head": Vector3(7.0, -2.0, 2.0),
+		&"hip_l": Vector3(38.0, 4.0, -9.0),
+		&"knee_l": Vector3(-54.0, 0.0, 0.0),
+		&"ankle_l": Vector3(16.0, 0.0, 4.0),
+		&"hip_r": Vector3(24.0, -5.0, 10.0),
+		&"knee_r": Vector3(-50.0, 0.0, 0.0),
+		&"ankle_r": Vector3(18.0, 0.0, -5.0),
+		&"shoulder_l": Vector3(24.0, 0.0, -20.0),
+		&"elbow_l": Vector3(56.0, 0.0, 16.0),
+		&"wrist_l": Vector3(10.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(18.0, 0.0, 15.0),
+		&"elbow_r": Vector3(54.0, 0.0, -12.0),
+		&"wrist_r": Vector3(-12.0, 0.0, 0.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.065, 0.0), pose_a, Vector3(1.01, 0.99, 1.01)),
-		AnimKeyframeData.create(0.80, Vector3(0.0, -0.092, 0.0), pose_b, Vector3(1.02, 0.97, 1.02)),
-		AnimKeyframeData.create(1.60, Vector3(0.0, -0.065, 0.0), pose_a, Vector3(1.01, 0.99, 1.01)),
+		AnimKeyframeData.create(0.00, Vector3(-0.015, -0.075, 0.0), pose_a, Vector3(1.01, 0.99, 1.01), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.80, Vector3(0.018, -0.102, -0.01), pose_b, Vector3(1.02, 0.97, 1.02), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(1.60, Vector3(-0.015, -0.075, 0.0), pose_a, Vector3(1.01, 0.99, 1.01), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
 	]
 	return c
 
 
 static func _build_jog() -> AnimClipData:
+	# Fluid 4-phase basketball jog with clear contra-body hips/spine yaw & full ankle heel-strike -> toe-off
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"jog"
 	c.duration_sec = 0.72
 	c.looping = true
 	c.ball_mode = BallRig.MODE_NONE
 	c.reference_speed_mps = LOCO_JOG_REF_MPS
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.85
 
-	var step_l: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-10.0, -8.0, 0.0),
-		&"head": Vector3(6.0, 6.0, 0.0),
-		&"hip_l": Vector3(38.0, 0.0, -3.0),
-		&"knee_l": Vector3(-42.0, 0.0, 0.0),
-		&"ankle_l": Vector3(10.0, 0.0, 0.0),
-		&"hip_r": Vector3(-24.0, 0.0, 3.0),
-		&"knee_r": Vector3(-28.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(-26.0, 0.0, -8.0),
-		&"elbow_l": Vector3(76.0, 0.0, 6.0),
-		&"shoulder_r": Vector3(32.0, 0.0, 8.0),
-		&"elbow_r": Vector3(84.0, 0.0, -6.0),
+	var strike_l: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-2.0, -11.0, -3.5),  # Left leg drives forward -> hips yaw -11
+		&"spine": Vector3(-11.0, 16.0, 4.0),  # Right shoulder drives forward -> spine counter-yaw +16!
+		&"neck": Vector3(4.0, -4.0, 0.0),
+		&"head": Vector3(6.0, -4.0, -1.5),
+		&"hip_l": Vector3(42.0, 0.0, -4.0),
+		&"knee_l": Vector3(-34.0, 0.0, 0.0),
+		&"ankle_l": Vector3(16.0, 0.0, 2.0),  # Heel-strike dorsiflexion
+		&"hip_r": Vector3(-26.0, 0.0, 4.0),
+		&"knee_r": Vector3(-36.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-24.0, 0.0, 0.0), # Rear toe-off plantarflexion push!
+		&"shoulder_l": Vector3(-30.0, 0.0, -10.0),
+		&"elbow_l": Vector3(82.0, 0.0, 8.0),
+		&"wrist_l": Vector3(14.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(36.0, 0.0, 10.0),
+		&"elbow_r": Vector3(88.0, 0.0, -8.0),
+		&"wrist_r": Vector3(-12.0, 0.0, 0.0),
 	}
-	var mid_a: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-8.0, 0.0, 0.0),
-		&"hip_l": Vector3(14.0, 0.0, -3.0),
-		&"knee_l": Vector3(-24.0, 0.0, 0.0),
-		&"hip_r": Vector3(10.0, 0.0, 3.0),
-		&"knee_r": Vector3(-56.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(4.0, 0.0, -8.0),
-		&"elbow_l": Vector3(72.0, 0.0, 5.0),
-		&"shoulder_r": Vector3(4.0, 0.0, 8.0),
-		&"elbow_r": Vector3(72.0, 0.0, -5.0),
-	}
-	var step_r: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-10.0, 8.0, 0.0),
-		&"head": Vector3(6.0, -6.0, 0.0),
-		&"hip_r": Vector3(38.0, 0.0, 3.0),
-		&"knee_r": Vector3(-42.0, 0.0, 0.0),
-		&"ankle_r": Vector3(10.0, 0.0, 0.0),
-		&"hip_l": Vector3(-24.0, 0.0, -3.0),
-		&"knee_l": Vector3(-28.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(-26.0, 0.0, 8.0),
-		&"elbow_r": Vector3(76.0, 0.0, -6.0),
-		&"shoulder_l": Vector3(32.0, 0.0, -8.0),
-		&"elbow_l": Vector3(84.0, 0.0, 6.0),
-	}
-	var mid_b: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-8.0, 0.0, 0.0),
-		&"hip_r": Vector3(14.0, 0.0, 3.0),
-		&"knee_r": Vector3(-24.0, 0.0, 0.0),
+	var flight_a: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-1.0, -3.0, 2.0),
+		&"spine": Vector3(-9.0, 4.0, -2.0),
+		&"head": Vector3(6.0, -1.0, 0.0),
 		&"hip_l": Vector3(10.0, 0.0, -3.0),
-		&"knee_l": Vector3(-56.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(4.0, 0.0, -8.0),
-		&"elbow_l": Vector3(72.0, 0.0, 5.0),
+		&"knee_l": Vector3(-28.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-12.0, 0.0, 0.0),
+		&"hip_r": Vector3(16.0, 0.0, 3.0),
+		&"knee_r": Vector3(-66.0, 0.0, 0.0),
+		&"ankle_r": Vector3(8.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(6.0, 0.0, -8.0),
+		&"elbow_l": Vector3(76.0, 0.0, 6.0),
+		&"wrist_l": Vector3(-4.0, 0.0, 0.0),
 		&"shoulder_r": Vector3(4.0, 0.0, 8.0),
-		&"elbow_r": Vector3(72.0, 0.0, -5.0),
+		&"elbow_r": Vector3(76.0, 0.0, -6.0),
+		&"wrist_r": Vector3(4.0, 0.0, 0.0),
+	}
+	var strike_r: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-2.0, 11.0, 3.5),   # Right leg drives forward -> hips yaw +11
+		&"spine": Vector3(-11.0, -16.0, -4.0), # Left shoulder drives forward -> spine counter-yaw -16!
+		&"neck": Vector3(4.0, 4.0, 0.0),
+		&"head": Vector3(6.0, 4.0, 1.5),
+		&"hip_r": Vector3(42.0, 0.0, 4.0),
+		&"knee_r": Vector3(-34.0, 0.0, 0.0),
+		&"ankle_r": Vector3(16.0, 0.0, -2.0),
+		&"hip_l": Vector3(-26.0, 0.0, -4.0),
+		&"knee_l": Vector3(-36.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-24.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(-30.0, 0.0, 10.0),
+		&"elbow_r": Vector3(82.0, 0.0, -8.0),
+		&"wrist_r": Vector3(14.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(36.0, 0.0, -10.0),
+		&"elbow_l": Vector3(88.0, 0.0, 8.0),
+		&"wrist_l": Vector3(-12.0, 0.0, 0.0),
+	}
+	var flight_b: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-1.0, 3.0, -2.0),
+		&"spine": Vector3(-9.0, -4.0, 2.0),
+		&"head": Vector3(6.0, 1.0, 0.0),
+		&"hip_r": Vector3(10.0, 0.0, 3.0),
+		&"knee_r": Vector3(-28.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-12.0, 0.0, 0.0),
+		&"hip_l": Vector3(16.0, 0.0, -3.0),
+		&"knee_l": Vector3(-66.0, 0.0, 0.0),
+		&"ankle_l": Vector3(8.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(4.0, 0.0, -8.0),
+		&"elbow_l": Vector3(76.0, 0.0, 6.0),
+		&"wrist_l": Vector3(4.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(6.0, 0.0, 8.0),
+		&"elbow_r": Vector3(76.0, 0.0, -6.0),
+		&"wrist_r": Vector3(-4.0, 0.0, 0.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.04, 0.0), step_l, Vector3(1.03, 0.96, 1.03)),
-		AnimKeyframeData.create(0.18, Vector3(0.0, 0.05, 0.0), mid_a, Vector3(0.98, 1.03, 0.98)),
-		AnimKeyframeData.create(0.36, Vector3(0.0, -0.04, 0.0), step_r, Vector3(1.03, 0.96, 1.03)),
-		AnimKeyframeData.create(0.54, Vector3(0.0, 0.05, 0.0), mid_b, Vector3(0.98, 1.03, 0.98)),
-		AnimKeyframeData.create(0.72, Vector3(0.0, -0.04, 0.0), step_l, Vector3(1.03, 0.96, 1.03)),
+		AnimKeyframeData.create(0.00, Vector3(-0.02, -0.045, 0.0), strike_l, Vector3(1.03, 0.96, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.18, Vector3(0.0, 0.045, 0.0), flight_a, Vector3(0.98, 1.03, 0.98), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.36, Vector3(0.02, -0.045, 0.0), strike_r, Vector3(1.03, 0.96, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.54, Vector3(0.0, 0.045, 0.0), flight_b, Vector3(0.98, 1.03, 0.98), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.72, Vector3(-0.02, -0.045, 0.0), strike_l, Vector3(1.03, 0.96, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
 	]
 	return c
 
 
 static func _build_sprint() -> AnimClipData:
+	# Explosive full-court NBA sprint: heavy contra-body torsion (hips +-15 deg vs spine -+24 deg),
+	# aggressive ankle toe-off (-30 deg -> +18 deg = 48 deg articulation!), and driving arms
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"sprint"
 	c.duration_sec = 0.48
 	c.looping = true
 	c.ball_mode = BallRig.MODE_NONE
 	c.reference_speed_mps = LOCO_SPRINT_REF_MPS
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.85
 
-	var stride_l: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-22.0, -14.0, 0.0),
-		&"head": Vector3(16.0, 10.0, 0.0),
-		&"hip_l": Vector3(64.0, 0.0, -3.0),
-		&"knee_l": Vector3(-56.0, 0.0, 0.0),
-		&"hip_r": Vector3(-42.0, 0.0, 3.0),
-		&"knee_r": Vector3(-38.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(-48.0, 0.0, -10.0),
-		&"elbow_l": Vector3(96.0, 0.0, 8.0),
-		&"shoulder_r": Vector3(54.0, 0.0, 10.0),
-		&"elbow_r": Vector3(98.0, 0.0, -8.0),
+	var drive_l: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-5.0, -15.0, -5.0),
+		&"spine": Vector3(-23.0, 24.0, 5.5),
+		&"neck": Vector3(8.0, -6.0, 0.0),
+		&"head": Vector3(14.0, -6.0, -2.0),
+		&"hip_l": Vector3(66.0, 0.0, -4.0),
+		&"knee_l": Vector3(-48.0, 0.0, 0.0),
+		&"ankle_l": Vector3(18.0, 0.0, 2.0),  # Lead dorsiflexion ready to attack ground
+		&"hip_r": Vector3(-46.0, 0.0, 4.0),
+		&"knee_r": Vector3(-34.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-30.0, 0.0, 0.0), # Explosive rear toe-off!
+		&"shoulder_l": Vector3(-54.0, 0.0, -12.0),
+		&"elbow_l": Vector3(98.0, 0.0, 10.0),
+		&"wrist_l": Vector3(18.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(60.0, 0.0, 12.0),
+		&"elbow_r": Vector3(104.0, 0.0, -10.0),
+		&"wrist_r": Vector3(-16.0, 0.0, 0.0),
 	}
-	var stride_r: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-22.0, 14.0, 0.0),
-		&"head": Vector3(16.0, -10.0, 0.0),
-		&"hip_r": Vector3(64.0, 0.0, 3.0),
-		&"knee_r": Vector3(-56.0, 0.0, 0.0),
-		&"hip_l": Vector3(-42.0, 0.0, -3.0),
-		&"knee_l": Vector3(-38.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(-48.0, 0.0, 10.0),
+	var float_l: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-4.0, -9.0, -2.0),
+		&"spine": Vector3(-21.0, 15.0, 2.0),
+		&"head": Vector3(14.0, -4.0, 0.0),
+		&"hip_l": Vector3(38.0, 0.0, -3.0),
+		&"knee_l": Vector3(-26.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-14.0, 0.0, 0.0),
+		&"hip_r": Vector3(-12.0, 0.0, 3.0),
+		&"knee_r": Vector3(-78.0, 0.0, 0.0), # Tight rear heel recovery fold!
+		&"ankle_r": Vector3(-22.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(-22.0, 0.0, -10.0),
+		&"elbow_l": Vector3(92.0, 0.0, 8.0),
+		&"wrist_l": Vector3(8.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(34.0, 0.0, 10.0),
 		&"elbow_r": Vector3(96.0, 0.0, -8.0),
-		&"shoulder_l": Vector3(54.0, 0.0, -10.0),
-		&"elbow_l": Vector3(98.0, 0.0, 8.0),
+		&"wrist_r": Vector3(-8.0, 0.0, 0.0),
+	}
+	var drive_r: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-5.0, 15.0, 5.0),
+		&"spine": Vector3(-23.0, -24.0, -5.5),
+		&"neck": Vector3(8.0, 6.0, 0.0),
+		&"head": Vector3(14.0, 6.0, 2.0),
+		&"hip_r": Vector3(66.0, 0.0, 4.0),
+		&"knee_r": Vector3(-48.0, 0.0, 0.0),
+		&"ankle_r": Vector3(18.0, 0.0, -2.0),
+		&"hip_l": Vector3(-46.0, 0.0, -4.0),
+		&"knee_l": Vector3(-34.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-30.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(-54.0, 0.0, 12.0),
+		&"elbow_r": Vector3(98.0, 0.0, -10.0),
+		&"wrist_r": Vector3(18.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(60.0, 0.0, -12.0),
+		&"elbow_l": Vector3(104.0, 0.0, 10.0),
+		&"wrist_l": Vector3(-16.0, 0.0, 0.0),
+	}
+	var float_r: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-4.0, 9.0, 2.0),
+		&"spine": Vector3(-21.0, -15.0, -2.0),
+		&"head": Vector3(14.0, 4.0, 0.0),
+		&"hip_r": Vector3(38.0, 0.0, 3.0),
+		&"knee_r": Vector3(-26.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-14.0, 0.0, 0.0),
+		&"hip_l": Vector3(-12.0, 0.0, -3.0),
+		&"knee_l": Vector3(-78.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-22.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(-22.0, 0.0, 10.0),
+		&"elbow_r": Vector3(92.0, 0.0, -8.0),
+		&"wrist_r": Vector3(8.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(34.0, 0.0, -10.0),
+		&"elbow_l": Vector3(96.0, 0.0, 8.0),
+		&"wrist_l": Vector3(-8.0, 0.0, 0.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.06, 0.0), stride_l, Vector3(1.04, 0.95, 1.04)),
-		AnimKeyframeData.create(0.12, Vector3(0.0, 0.08, 0.0), stride_l, Vector3(0.96, 1.05, 0.96)),
-		AnimKeyframeData.create(0.24, Vector3(0.0, -0.06, 0.0), stride_r, Vector3(1.04, 0.95, 1.04)),
-		AnimKeyframeData.create(0.36, Vector3(0.0, 0.08, 0.0), stride_r, Vector3(0.96, 1.05, 0.96)),
-		AnimKeyframeData.create(0.48, Vector3(0.0, -0.06, 0.0), stride_l, Vector3(1.04, 0.95, 1.04)),
+		AnimKeyframeData.create(0.00, Vector3(-0.025, -0.065, 0.0), drive_l, Vector3(1.04, 0.95, 1.04), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.12, Vector3(0.0, 0.075, 0.0), float_l, Vector3(0.96, 1.05, 0.96), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.24, Vector3(0.025, -0.065, 0.0), drive_r, Vector3(1.04, 0.95, 1.04), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.36, Vector3(0.0, 0.075, 0.0), float_r, Vector3(0.96, 1.05, 0.96), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.48, Vector3(-0.025, -0.065, 0.0), drive_l, Vector3(1.04, 0.95, 1.04), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
 	]
 	return c
 
 
 static func _build_dribble(is_left: bool) -> AnimClipData:
+	# Authentic 2K pocket-dribble rhythm:
+	# 0.00..0.17: waist-high float/hang pocket (hips ride ball laterally, chest poised!)
+	# 0.17..0.30: fast downward wrist pound (SNAP_OUT drop into floor impact)
+	# 0.30..0.44: crisp elastic rebound rise back up into pocket
+	# 0.44..0.60: cushion & ride into next hang
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"dribble_l" if is_left else &"dribble_r"
-	c.duration_sec = 0.56
+	c.duration_sec = 0.60
 	c.looping = true
 	c.ball_mode = BallRig.MODE_DRIBBLE_L if is_left else BallRig.MODE_DRIBBLE_R
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.85
 	var s: float = -1.0 if is_left else 1.0
 
-	var high_pose: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, s * -10.0, 0.0),
-		&"spine": Vector3(-16.0, s * 8.0, s * 4.0),
-		&"head": Vector3(12.0, s * -4.0, 0.0),
-		&"hip_l": Vector3(34.0, 0.0, -10.0),
-		&"knee_l": Vector3(-56.0, 0.0, 0.0),
-		&"ankle_l": Vector3(22.0, 0.0, 6.0),
-		&"hip_r": Vector3(28.0, 0.0, 10.0),
-		&"knee_r": Vector3(-50.0, 0.0, 0.0),
-		&"ankle_r": Vector3(22.0, 0.0, -6.0),
-		&"shoulder_l": Vector3(32.0 if is_left else 22.0, 0.0, -24.0 if not is_left else -16.0),
-		&"elbow_l": Vector3(68.0 if is_left else 78.0, 0.0, 10.0),
-		&"shoulder_r": Vector3(32.0 if not is_left else 22.0, 0.0, 24.0 if is_left else 16.0),
-		&"elbow_r": Vector3(68.0 if not is_left else 78.0, 0.0, -10.0),
+	var pocket_hang: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-3.0, s * -16.0, s * -3.5), # Shielding hips angled opposite to spine -> contra-body torsion!
+		&"spine": Vector3(-15.0, s * 19.0, s * 5.0),
+		&"neck": Vector3(6.0, s * -4.0, 0.0),
+		&"head": Vector3(10.0, s * -4.0, s * -2.0),
+		&"hip_l": Vector3(38.0 if not is_left else 22.0, 4.0, -11.0),
+		&"knee_l": Vector3(-56.0 if not is_left else -50.0, 0.0, 0.0),
+		&"ankle_l": Vector3(18.0 if not is_left else 18.0, 0.0, 6.0),
+		&"hip_r": Vector3(22.0 if not is_left else 38.0, -4.0, 11.0),
+		&"knee_r": Vector3(-50.0 if not is_left else -56.0, 0.0, 0.0),
+		&"ankle_r": Vector3(18.0 if not is_left else 18.0, 0.0, -6.0),
+		&"shoulder_l": Vector3(28.0 if is_left else 24.0, 0.0, -16.0 if is_left else -30.0),
+		&"elbow_l": Vector3(72.0 if is_left else 84.0, 0.0, 14.0),
+		&"wrist_l": Vector3(16.0 if is_left else 4.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(28.0 if not is_left else 24.0, 0.0, 16.0 if not is_left else 30.0),
+		&"elbow_r": Vector3(72.0 if not is_left else 84.0, 0.0, -14.0),
+		&"wrist_r": Vector3(16.0 if not is_left else 4.0, 0.0, 0.0),
 	}
-	var push_pose: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, s * -14.0, 0.0),
-		&"spine": Vector3(-22.0, s * 10.0, s * 6.0),
-		&"head": Vector3(16.0, s * -6.0, 0.0),
-		&"hip_l": Vector3(40.0, 0.0, -11.0),
-		&"knee_l": Vector3(-64.0, 0.0, 0.0),
-		&"ankle_l": Vector3(24.0, 0.0, 6.0),
-		&"hip_r": Vector3(34.0, 0.0, 11.0),
-		&"knee_r": Vector3(-58.0, 0.0, 0.0),
-		&"ankle_r": Vector3(24.0, 0.0, -6.0),
-		&"shoulder_l": Vector3(46.0 if is_left else 24.0, 0.0, -28.0 if not is_left else -14.0),
-		&"elbow_l": Vector3(32.0 if is_left else 82.0, 0.0, 10.0),
-		&"shoulder_r": Vector3(46.0 if not is_left else 24.0, 0.0, 28.0 if is_left else 14.0),
-		&"elbow_r": Vector3(32.0 if not is_left else 82.0, 0.0, -10.0),
+	var pound_push: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-5.0, s * -19.0, s * 2.5),
+		&"spine": Vector3(-24.0, s * 22.0, s * 7.5),
+		&"neck": Vector3(9.0, s * -5.0, 0.0),
+		&"head": Vector3(14.0, s * -6.0, s * -3.0),
+		&"hip_l": Vector3(46.0 if not is_left else 24.0, 4.0, -12.0),
+		&"knee_l": Vector3(-68.0 if not is_left else -58.0, 0.0, 0.0),
+		&"ankle_l": Vector3(24.0 if not is_left else 8.0, 0.0, 6.0),
+		&"hip_r": Vector3(24.0 if not is_left else 46.0, -4.0, 12.0),
+		&"knee_r": Vector3(-58.0 if not is_left else -68.0, 0.0, 0.0),
+		&"ankle_r": Vector3(8.0 if not is_left else 24.0, 0.0, -6.0),
+		&"shoulder_l": Vector3(50.0 if is_left else 28.0, 0.0, -14.0 if is_left else -34.0),
+		&"elbow_l": Vector3(26.0 if is_left else 88.0, 0.0, 14.0),
+		&"wrist_l": Vector3(-42.0 if is_left else 4.0, 0.0, 0.0), # Crisp wrist snap into hardwood!
+		&"shoulder_r": Vector3(50.0 if not is_left else 28.0, 0.0, 14.0 if not is_left else 34.0),
+		&"elbow_r": Vector3(26.0 if not is_left else 88.0, 0.0, -14.0),
+		&"wrist_r": Vector3(-42.0 if not is_left else 4.0, 0.0, 0.0),
 	}
+	var ride_catch: Dictionary[StringName, Vector3] = pocket_hang.duplicate()
+	ride_catch[&"hips"] = Vector3(-2.0, s * -13.0, s * -5.0)
+	ride_catch[&"spine"] = Vector3(-13.0, s * 16.0, s * 3.5)
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.11, 0.0), high_pose, Vector3(1.02, 0.98, 1.02)),
-		AnimKeyframeData.create(0.28, Vector3(0.0, -0.15, 0.0), push_pose, Vector3(1.04, 0.95, 1.04)),
-		AnimKeyframeData.create(0.56, Vector3(0.0, -0.11, 0.0), high_pose, Vector3(1.02, 0.98, 1.02)),
+		AnimKeyframeData.create(0.00, Vector3(s * 0.03, -0.11, 0.0), pocket_hang, Vector3(1.01, 0.99, 1.01), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.HANG_APEX),
+		AnimKeyframeData.create(0.17, Vector3(s * 0.045, -0.10, -0.01), ride_catch, Vector3(1.00, 1.00, 1.00), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.30, Vector3(s * -0.01, -0.16, -0.03), pound_push, Vector3(1.04, 0.95, 1.04), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.45, Vector3(s * 0.035, -0.105, 0.0), pocket_hang, Vector3(1.00, 1.00, 1.00), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(0.60, Vector3(s * 0.03, -0.11, 0.0), pocket_hang, Vector3(1.01, 0.99, 1.01), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.LINEAR),
 	]
 	return c
 
 
 static func _build_crossover() -> AnimClipData:
+	# Genuine shoulder-drop head-fake -> violent low hip drop & plant -> snappy whip across knees
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"crossover"
 	c.duration_sec = 0.84
 	c.looping = true
 	c.ball_mode = BallRig.MODE_CROSSOVER
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.65
 
-	var jab_r: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -12.0, 6.0),
-		&"spine": Vector3(-20.0, -10.0, 10.0),
-		&"head": Vector3(14.0, 14.0, -4.0),
-		&"hip_l": Vector3(36.0, 0.0, -16.0),
-		&"knee_l": Vector3(-58.0, 0.0, 0.0),
+	var fake_r: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-4.0, -16.0, 8.0),
+		&"spine": Vector3(-22.0, 14.0, 14.0), # Hard shoulder drop fake right!
+		&"neck": Vector3(6.0, -10.0, -4.0),
+		&"head": Vector3(12.0, -16.0, -6.0),  # Eyes sell the fake right!
+		&"hip_l": Vector3(32.0, 4.0, -18.0),
+		&"knee_l": Vector3(-54.0, 0.0, 0.0),
+		&"ankle_l": Vector3(20.0, 0.0, 12.0),
+		&"hip_r": Vector3(48.0, -6.0, 22.0),  # Hard right plant foot loading up!
+		&"knee_r": Vector3(-72.0, 0.0, 0.0),
+		&"ankle_r": Vector3(24.0, 0.0, -14.0),
+		&"shoulder_r": Vector3(34.0, 0.0, 24.0),
+		&"elbow_r": Vector3(70.0, 0.0, -16.0),
+		&"wrist_r": Vector3(18.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(28.0, 0.0, -28.0),
+		&"elbow_l": Vector3(78.0, 0.0, 18.0),
+		&"wrist_l": Vector3(8.0, 0.0, 0.0),
+	}
+	var snap_cross_l: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-6.0, 8.0, -4.0),
+		&"spine": Vector3(-30.0, -12.0, -6.0),
+		&"neck": Vector3(10.0, 6.0, 2.0),
+		&"head": Vector3(18.0, 8.0, 3.0),
+		&"hip_l": Vector3(52.0, 0.0, -16.0),
+		&"knee_l": Vector3(-80.0, 0.0, 0.0),
+		&"ankle_l": Vector3(26.0, 0.0, 8.0),
 		&"hip_r": Vector3(42.0, 0.0, 18.0),
-		&"knee_r": Vector3(-66.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(38.0, 0.0, 18.0),
-		&"elbow_r": Vector3(64.0, 0.0, -14.0),
-		&"shoulder_l": Vector3(26.0, 0.0, -24.0),
-		&"elbow_l": Vector3(72.0, 0.0, 16.0),
-	}
-	var cross_low: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 0.0, 0.0),
-		&"spine": Vector3(-28.0, 0.0, 0.0),
-		&"head": Vector3(20.0, 0.0, 0.0),
-		&"hip_l": Vector3(48.0, 0.0, -14.0),
-		&"knee_l": Vector3(-78.0, 0.0, 0.0),
-		&"hip_r": Vector3(48.0, 0.0, 14.0),
-		&"knee_r": Vector3(-78.0, 0.0, 0.0),
+		&"knee_r": Vector3(-70.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-16.0, 0.0, -10.0), # Pushing hard off right ball of foot!
+		&"shoulder_r": Vector3(54.0, 0.0, -10.0),
+		&"elbow_r": Vector3(36.0, 0.0, -24.0),
+		&"wrist_r": Vector3(-48.0, 0.0, -18.0), # Violent cross-body wrist whip!
 		&"shoulder_l": Vector3(44.0, 0.0, -12.0),
-		&"elbow_l": Vector3(52.0, 0.0, 22.0),
-		&"shoulder_r": Vector3(44.0, 0.0, 12.0),
-		&"elbow_r": Vector3(52.0, 0.0, -22.0),
+		&"elbow_l": Vector3(58.0, 0.0, 24.0),
+		&"wrist_l": Vector3(22.0, 0.0, 0.0),
 	}
-	var burst_l: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 12.0, -6.0),
-		&"spine": Vector3(-20.0, 10.0, -10.0),
-		&"head": Vector3(14.0, -14.0, 4.0),
+	var fake_l: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-4.0, 16.0, -8.0),
+		&"spine": Vector3(-22.0, -14.0, -14.0),
+		&"neck": Vector3(6.0, 10.0, 4.0),
+		&"head": Vector3(12.0, 16.0, 6.0),
+		&"hip_l": Vector3(48.0, 6.0, -22.0),
+		&"knee_l": Vector3(-72.0, 0.0, 0.0),
+		&"ankle_l": Vector3(24.0, 0.0, 14.0),
+		&"hip_r": Vector3(32.0, -4.0, 18.0),
+		&"knee_r": Vector3(-54.0, 0.0, 0.0),
+		&"ankle_r": Vector3(20.0, 0.0, -12.0),
+		&"shoulder_l": Vector3(34.0, 0.0, -24.0),
+		&"elbow_l": Vector3(70.0, 0.0, 16.0),
+		&"wrist_l": Vector3(18.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(28.0, 0.0, 28.0),
+		&"elbow_r": Vector3(78.0, 0.0, -18.0),
+		&"wrist_r": Vector3(8.0, 0.0, 0.0),
+	}
+	var snap_cross_r: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-6.0, -8.0, 4.0),
+		&"spine": Vector3(-30.0, 12.0, 6.0),
+		&"neck": Vector3(10.0, -6.0, -2.0),
+		&"head": Vector3(18.0, -8.0, -3.0),
 		&"hip_l": Vector3(42.0, 0.0, -18.0),
-		&"knee_l": Vector3(-66.0, 0.0, 0.0),
-		&"hip_r": Vector3(36.0, 0.0, 16.0),
-		&"knee_r": Vector3(-58.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(38.0, 0.0, -18.0),
-		&"elbow_l": Vector3(64.0, 0.0, 14.0),
-		&"shoulder_r": Vector3(26.0, 0.0, 24.0),
-		&"elbow_r": Vector3(72.0, 0.0, -16.0),
+		&"knee_l": Vector3(-70.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-16.0, 0.0, 10.0),
+		&"hip_r": Vector3(52.0, 0.0, 16.0),
+		&"knee_r": Vector3(-80.0, 0.0, 0.0),
+		&"ankle_r": Vector3(26.0, 0.0, -8.0),
+		&"shoulder_l": Vector3(54.0, 0.0, 10.0),
+		&"elbow_l": Vector3(36.0, 0.0, 24.0),
+		&"wrist_l": Vector3(-48.0, 0.0, 18.0),
+		&"shoulder_r": Vector3(44.0, 0.0, 12.0),
+		&"elbow_r": Vector3(58.0, 0.0, -24.0),
+		&"wrist_r": Vector3(22.0, 0.0, 0.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.14, -0.14, 0.0), jab_r, Vector3(1.03, 0.96, 1.03)),
-		AnimKeyframeData.create(0.21, Vector3(0.0, -0.20, -0.06), cross_low, Vector3(1.06, 0.92, 1.06)),
-		AnimKeyframeData.create(0.42, Vector3(-0.14, -0.14, 0.0), burst_l, Vector3(1.03, 0.96, 1.03)),
-		AnimKeyframeData.create(0.63, Vector3(0.0, -0.20, -0.06), cross_low, Vector3(1.06, 0.92, 1.06)),
-		AnimKeyframeData.create(0.84, Vector3(0.14, -0.14, 0.0), jab_r, Vector3(1.03, 0.96, 1.03)),
+		AnimKeyframeData.create(0.00, Vector3(0.16, -0.14, 0.0), fake_r, Vector3(1.03, 0.96, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.20, Vector3(-0.02, -0.21, -0.06), snap_cross_l, Vector3(1.06, 0.92, 1.06), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.42, Vector3(-0.16, -0.14, 0.0), fake_l, Vector3(1.03, 0.96, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(0.62, Vector3(0.02, -0.21, -0.06), snap_cross_r, Vector3(1.06, 0.92, 1.06), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.84, Vector3(0.16, -0.14, 0.0), fake_r, Vector3(1.03, 0.96, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
 	]
 	return c
 
 
 static func _build_step_back() -> AnimClipData:
+	# Hard downhill jab-drive -> violent push-off separation hop -> cushioned gather -> balanced step-back jumper
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"step_back"
-	c.duration_sec = 0.92
+	c.duration_sec = 0.96
 	c.looping = true
-	c.apex_time_sec = 0.62
+	c.apex_time_sec = 0.64
 	c.ball_mode = BallRig.MODE_SHOT
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.85
 
-	var jab_fwd: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-24.0, -8.0, 0.0),
-		&"head": Vector3(16.0, 6.0, 0.0),
-		&"hip_l": Vector3(52.0, 0.0, -8.0),
-		&"knee_l": Vector3(-68.0, 0.0, 0.0),
-		&"hip_r": Vector3(-16.0, 0.0, 8.0),
+	var jab_drive: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-6.0, -14.0, 4.0),
+		&"spine": Vector3(-26.0, 12.0, 5.0),
+		&"head": Vector3(18.0, 4.0, -2.0),
+		&"hip_l": Vector3(56.0, 4.0, -9.0),
+		&"knee_l": Vector3(-72.0, 0.0, 0.0),
+		&"ankle_l": Vector3(24.0, 0.0, 4.0),
+		&"hip_r": Vector3(-22.0, 0.0, 9.0),
 		&"knee_r": Vector3(-34.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(36.0, 0.0, -10.0),
-		&"elbow_l": Vector3(72.0, 0.0, 12.0),
-		&"shoulder_r": Vector3(40.0, 0.0, 10.0),
-		&"elbow_r": Vector3(78.0, 0.0, -12.0),
+		&"ankle_r": Vector3(-26.0, 0.0, -4.0),
+		&"shoulder_l": Vector3(38.0, 0.0, -14.0),
+		&"elbow_l": Vector3(76.0, 0.0, 14.0),
+		&"shoulder_r": Vector3(44.0, 0.0, 12.0),
+		&"elbow_r": Vector3(84.0, 0.0, -12.0),
 	}
-	var hop_back: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(6.0, 4.0, 0.0),
-		&"head": Vector3(-4.0, 0.0, 0.0),
-		&"hip_l": Vector3(24.0, 0.0, -12.0),
-		&"knee_l": Vector3(-38.0, 0.0, 0.0),
-		&"hip_r": Vector3(18.0, 0.0, 12.0),
-		&"knee_r": Vector3(-34.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(88.0, 0.0, -12.0),
+	var sep_hop: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(2.0, -10.0, -3.0),
+		&"spine": Vector3(4.0, 6.0, 2.0),
+		&"head": Vector3(-2.0, 4.0, 0.0),
+		&"hip_l": Vector3(30.0, 0.0, -12.0),
+		&"knee_l": Vector3(-44.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-24.0, 0.0, 4.0),
+		&"hip_r": Vector3(16.0, 0.0, 12.0),
+		&"knee_r": Vector3(-30.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-18.0, 0.0, -4.0),
+		&"shoulder_l": Vector3(82.0, 0.0, -10.0),
+		&"elbow_l": Vector3(68.0, 0.0, 16.0),
+		&"shoulder_r": Vector3(96.0, 0.0, 6.0),
+		&"elbow_r": Vector3(76.0, 0.0, -8.0),
+	}
+	var brake_plant: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-4.0, -12.0, 0.0),
+		&"spine": Vector3(-12.0, 8.0, 0.0),
+		&"head": Vector3(10.0, 4.0, 0.0),
+		&"hip_l": Vector3(42.0, 0.0, -11.0),
+		&"knee_l": Vector3(-64.0, 0.0, 0.0),
+		&"ankle_l": Vector3(24.0, 0.0, 4.0),
+		&"hip_r": Vector3(34.0, 0.0, 11.0),
+		&"knee_r": Vector3(-58.0, 0.0, 0.0),
+		&"ankle_r": Vector3(24.0, 0.0, -4.0),
+		&"shoulder_l": Vector3(98.0, 0.0, -8.0),
 		&"elbow_l": Vector3(62.0, 0.0, 14.0),
-		&"shoulder_r": Vector3(106.0, 0.0, 8.0),
-		&"elbow_r": Vector3(68.0, 0.0, -8.0),
+		&"shoulder_r": Vector3(114.0, 0.0, 4.0),
+		&"elbow_r": Vector3(70.0, 0.0, -6.0),
 	}
-	var set_shoot: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(8.0, -4.0, 0.0),
-		&"head": Vector3(-4.0, 4.0, 0.0),
-		&"hip_l": Vector3(12.0, 0.0, -8.0),
-		&"knee_l": Vector3(-14.0, 0.0, 0.0),
-		&"hip_r": Vector3(8.0, 0.0, 8.0),
-		&"knee_r": Vector3(-12.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(126.0, 0.0, -8.0),
-		&"elbow_l": Vector3(24.0, 0.0, 8.0),
-		&"shoulder_r": Vector3(158.0, 0.0, 4.0),
-		&"elbow_r": Vector3(10.0, 0.0, 0.0),
-		&"wrist_r": Vector3(-56.0, 0.0, 0.0),
+	var release_fade: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(4.0, -10.0, 0.0),
+		&"spine": Vector3(9.0, 4.0, 0.0),
+		&"head": Vector3(-6.0, 6.0, 0.0),
+		&"hip_l": Vector3(14.0, 0.0, -8.0),
+		&"knee_l": Vector3(-16.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-28.0, 0.0, 0.0),
+		&"hip_r": Vector3(22.0, 0.0, 7.0), # Subtle shooting-leg forward sway!
+		&"knee_r": Vector3(-18.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-28.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(128.0, 0.0, -12.0),
+		&"elbow_l": Vector3(22.0, 0.0, 10.0),
+		&"shoulder_r": Vector3(162.0, 0.0, 4.0),
+		&"elbow_r": Vector3(8.0, 0.0, 0.0),
+		&"wrist_r": Vector3(-64.0, 0.0, 0.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.16, -0.22), jab_fwd, Vector3(1.05, 0.93, 1.05)),
-		AnimKeyframeData.create(0.28, Vector3(0.0, 0.14, 0.10), hop_back, Vector3(0.95, 1.06, 0.95)),
-		AnimKeyframeData.create(0.45, Vector3(0.0, -0.10, 0.28), hop_back, Vector3(1.04, 0.94, 1.04)),
-		AnimKeyframeData.create(0.62, Vector3(0.0, 0.34, 0.34), set_shoot, Vector3(0.94, 1.08, 0.94)),
-		AnimKeyframeData.create(0.92, Vector3(0.0, -0.12, -0.16), jab_fwd, Vector3(1.04, 0.95, 1.04)),
+		AnimKeyframeData.create(0.00, Vector3(0.0, -0.16, -0.22), jab_drive, Vector3(1.05, 0.93, 1.05), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.26, Vector3(0.0, 0.14, 0.10), sep_hop, Vector3(0.95, 1.06, 0.95), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.44, Vector3(0.0, -0.13, 0.28), brake_plant, Vector3(1.05, 0.93, 1.05), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.64, Vector3(0.0, 0.36, 0.34), release_fade, Vector3(0.94, 1.08, 0.94), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.HANG_APEX),
+		AnimKeyframeData.create(0.96, Vector3(0.0, -0.14, -0.16), jab_drive, Vector3(1.04, 0.95, 1.04), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
 	]
 	return c
 
 
 static func _build_jump_shot() -> AnimClipData:
-	# Timed strictly so jump apex hits at exact 0.55s (Phase 3 shot-meter apex contract!)
+	# Textbook NBA 2K one-motion jumper locked strictly to 0.55s vertical apex!
+	# Staggered catch -> coiled dip -> explosive triple-extension (ankle -30 deg) -> exact 0.55s apex
+	# with tucked shooting elbow & crisp gooseneck wrist flick -> subtle kick-out -> cushioned landing
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"jump_shot"
-	c.duration_sec = 1.20
+	c.duration_sec = 1.24
 	c.looping = true
 	c.apex_time_sec = JUMP_SHOT_APEX_SEC
 	c.ball_mode = BallRig.MODE_SHOT
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.85
 
 	var catch_pose: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-8.0, 0.0, 0.0),
-		&"hip_l": Vector3(22.0, 0.0, -7.0),
-		&"knee_l": Vector3(-40.0, 0.0, 0.0),
-		&"hip_r": Vector3(18.0, 0.0, 7.0),
-		&"knee_r": Vector3(-36.0, 0.0, 0.0),
+		&"hips": Vector3(-2.0, -10.0, 0.0),  # Slight shooting-side hip angle (natural NBA alignment!)
+		&"spine": Vector3(-8.0, 6.0, 0.0),
+		&"head": Vector3(6.0, 4.0, 0.0),
+		&"hip_l": Vector3(18.0, 2.0, -7.0),
+		&"knee_l": Vector3(-36.0, 0.0, 0.0),
+		&"ankle_l": Vector3(16.0, 0.0, 3.0),
+		&"hip_r": Vector3(26.0, -3.0, 7.0),  # Shooting-side right foot slightly forward!
+		&"knee_r": Vector3(-42.0, 0.0, 0.0),
+		&"ankle_r": Vector3(18.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(36.0, 0.0, -10.0),
-		&"elbow_l": Vector3(72.0, 0.0, 14.0),
-		&"shoulder_r": Vector3(38.0, 0.0, 10.0),
-		&"elbow_r": Vector3(76.0, 0.0, -14.0),
+		&"elbow_l": Vector3(74.0, 0.0, 14.0),
+		&"shoulder_r": Vector3(40.0, 0.0, 8.0),
+		&"elbow_r": Vector3(82.0, 0.0, -10.0),
+		&"wrist_r": Vector3(14.0, 0.0, 0.0),
 	}
 	var dip_pose: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-16.0, -4.0, 0.0),
-		&"head": Vector3(12.0, 4.0, 0.0),
-		&"hip_l": Vector3(48.0, 0.0, -8.0),
-		&"knee_l": Vector3(-76.0, 0.0, 0.0),
-		&"ankle_l": Vector3(28.0, 0.0, 0.0),
-		&"hip_r": Vector3(44.0, 0.0, 8.0),
-		&"knee_r": Vector3(-72.0, 0.0, 0.0),
-		&"ankle_r": Vector3(28.0, 0.0, 0.0),
+		&"hips": Vector3(-4.0, -12.0, 0.0),
+		&"spine": Vector3(-16.0, 7.0, 0.0),
+		&"neck": Vector3(6.0, 2.0, 0.0),
+		&"head": Vector3(10.0, 4.0, 0.0),
+		&"hip_l": Vector3(46.0, 2.0, -8.0),
+		&"knee_l": Vector3(-74.0, 0.0, 0.0),
+		&"ankle_l": Vector3(26.0, 0.0, 3.0), # Loaded ankle dorsiflexion!
+		&"hip_r": Vector3(52.0, -3.0, 8.0),
+		&"knee_r": Vector3(-78.0, 0.0, 0.0),
+		&"ankle_r": Vector3(26.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(54.0, 0.0, -8.0),
-		&"elbow_l": Vector3(84.0, 0.0, 12.0),
-		&"shoulder_r": Vector3(58.0, 0.0, 8.0),
-		&"elbow_r": Vector3(92.0, 0.0, -10.0),
+		&"elbow_l": Vector3(86.0, 0.0, 14.0),
+		&"shoulder_r": Vector3(62.0, 0.0, 4.0), # Shooting elbow tucked vertically under ball!
+		&"elbow_r": Vector3(96.0, 0.0, -6.0),
+		&"wrist_r": Vector3(34.0, 0.0, 0.0),   # Cocked shooting wrist loaded back!
 	}
 	var rise_pose: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(2.0, -4.0, 0.0),
-		&"head": Vector3(-2.0, 4.0, 0.0),
-		&"hip_l": Vector3(10.0, 0.0, -5.0),
-		&"knee_l": Vector3(-16.0, 0.0, 0.0),
-		&"ankle_l": Vector3(-22.0, 0.0, 0.0),
-		&"hip_r": Vector3(8.0, 0.0, 5.0),
-		&"knee_r": Vector3(-14.0, 0.0, 0.0),
-		&"ankle_r": Vector3(-22.0, 0.0, 0.0),
+		&"hips": Vector3(2.0, -10.0, 0.0),
+		&"spine": Vector3(3.0, 4.0, 0.0),
+		&"neck": Vector3(-2.0, 2.0, 0.0),
+		&"head": Vector3(-4.0, 4.0, 0.0),
+		&"hip_l": Vector3(8.0, 0.0, -5.0),
+		&"knee_l": Vector3(-14.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-28.0, 0.0, 0.0), # Explosive triple-extension toe-off!
+		&"hip_r": Vector3(14.0, 0.0, 5.0),
+		&"knee_r": Vector3(-16.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-28.0, 0.0, 0.0),
 		&"shoulder_l": Vector3(118.0, 0.0, -8.0),
-		&"elbow_l": Vector3(56.0, 0.0, 14.0),
-		&"shoulder_r": Vector3(126.0, 0.0, 6.0),
-		&"elbow_r": Vector3(68.0, 0.0, -8.0),
+		&"elbow_l": Vector3(54.0, 0.0, 14.0),
+		&"shoulder_r": Vector3(130.0, 0.0, 3.0),
+		&"elbow_r": Vector3(64.0, 0.0, -4.0),
+		&"wrist_r": Vector3(24.0, 0.0, 0.0),
 	}
 	var apex_release: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(6.0, -5.0, 0.0),
+		&"hips": Vector3(4.0, -11.0, 0.0),
+		&"spine": Vector3(7.0, 4.0, 0.0),
+		&"neck": Vector3(-4.0, 3.0, 0.0),
 		&"head": Vector3(-6.0, 5.0, 0.0),
-		&"hip_l": Vector3(8.0, 0.0, -5.0),
+		&"hip_l": Vector3(10.0, 0.0, -5.0),
 		&"knee_l": Vector3(-10.0, 0.0, 0.0),
-		&"ankle_l": Vector3(-28.0, 0.0, 0.0),
-		&"hip_r": Vector3(12.0, 0.0, 5.0),
+		&"ankle_l": Vector3(-32.0, 0.0, 0.0),
+		&"hip_r": Vector3(18.0, 0.0, 5.0),  # Subtle athletic forward sway/kick-out!
 		&"knee_r": Vector3(-14.0, 0.0, 0.0),
-		&"ankle_r": Vector3(-28.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(132.0, 0.0, -14.0),
-		&"elbow_l": Vector3(22.0, 0.0, 10.0),
-		&"shoulder_r": Vector3(162.0, 0.0, 4.0),
-		&"elbow_r": Vector3(8.0, 0.0, 0.0),
-		&"wrist_r": Vector3(-64.0, 0.0, 0.0), # Crisp goose-neck follow-through snap!
+		&"ankle_r": Vector3(-30.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(132.0, 0.0, -16.0), # Guide hand peeling off cleanly
+		&"elbow_l": Vector3(20.0, 0.0, 12.0),
+		&"shoulder_r": Vector3(164.0, 0.0, 3.0),
+		&"elbow_r": Vector3(6.0, 0.0, 0.0),
+		&"wrist_r": Vector3(-70.0, 0.0, 0.0), # Crisp gooseneck wrist flick & hold!
 	}
+	var hold_descent: Dictionary[StringName, Vector3] = apex_release.duplicate()
+	hold_descent[&"hip_l"] = Vector3(14.0, 0.0, -6.0)
+	hold_descent[&"knee_l"] = Vector3(-18.0, 0.0, 0.0)
+	hold_descent[&"ankle_l"] = Vector3(-12.0, 0.0, 0.0)
+	hold_descent[&"hip_r"] = Vector3(18.0, 0.0, 6.0)
+	hold_descent[&"knee_r"] = Vector3(-20.0, 0.0, 0.0)
+	hold_descent[&"ankle_r"] = Vector3(-12.0, 0.0, 0.0)
 	var land_pose: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-12.0, 0.0, 0.0),
-		&"hip_l": Vector3(34.0, 0.0, -8.0),
-		&"knee_l": Vector3(-56.0, 0.0, 0.0),
-		&"ankle_l": Vector3(22.0, 0.0, 0.0),
-		&"hip_r": Vector3(30.0, 0.0, 8.0),
-		&"knee_r": Vector3(-52.0, 0.0, 0.0),
-		&"ankle_r": Vector3(22.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(44.0, 0.0, -16.0),
-		&"elbow_l": Vector3(36.0, 0.0, 8.0),
-		&"shoulder_r": Vector3(115.0, 0.0, 6.0),
-		&"elbow_r": Vector3(16.0, 0.0, 0.0),
-		&"wrist_r": Vector3(-54.0, 0.0, 0.0),
+		&"hips": Vector3(-4.0, -9.0, 0.0),
+		&"spine": Vector3(-14.0, 6.0, 0.0),
+		&"head": Vector3(10.0, 4.0, 0.0),
+		&"hip_l": Vector3(36.0, 2.0, -8.0),
+		&"knee_l": Vector3(-60.0, 0.0, 0.0),
+		&"ankle_l": Vector3(24.0, 0.0, 3.0),
+		&"hip_r": Vector3(40.0, -2.0, 8.0),
+		&"knee_r": Vector3(-62.0, 0.0, 0.0),
+		&"ankle_r": Vector3(24.0, 0.0, -3.0),
+		&"shoulder_l": Vector3(42.0, 0.0, -16.0),
+		&"elbow_l": Vector3(40.0, 0.0, 10.0),
+		&"shoulder_r": Vector3(116.0, 0.0, 6.0),
+		&"elbow_r": Vector3(18.0, 0.0, 0.0),
+		&"wrist_r": Vector3(-56.0, 0.0, 0.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.06, 0.0), catch_pose, Vector3.ONE),
-		AnimKeyframeData.create(0.16, Vector3(0.0, -0.18, 0.0), dip_pose, Vector3(1.06, 0.92, 1.06), Vector3(1.04, 0.95, 1.04)),
-		AnimKeyframeData.create(0.36, Vector3(0.0, 0.28, 0.0), rise_pose, Vector3(0.94, 1.08, 0.94), Vector3(0.96, 1.06, 0.96)),
-		AnimKeyframeData.create(0.55, Vector3(0.0, 0.56, 0.0), apex_release, Vector3(0.94, 1.09, 0.94), Vector3(0.96, 1.06, 0.96)),
-		AnimKeyframeData.create(0.76, Vector3(0.0, 0.30, 0.0), apex_release, Vector3(0.98, 1.02, 0.98)),
-		AnimKeyframeData.create(0.98, Vector3(0.0, -0.11, 0.0), land_pose, Vector3(1.05, 0.94, 1.05)),
-		AnimKeyframeData.create(1.20, Vector3(0.0, -0.06, 0.0), catch_pose, Vector3.ONE),
+		AnimKeyframeData.create(0.00, Vector3(0.0, -0.06, 0.0), catch_pose, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.LINEAR),
+		AnimKeyframeData.create(0.16, Vector3(0.0, -0.18, 0.0), dip_pose, Vector3(1.06, 0.92, 1.06), Vector3(1.04, 0.95, 1.04), Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.36, Vector3(0.0, 0.29, -0.02), rise_pose, Vector3(0.94, 1.08, 0.94), Vector3(0.96, 1.06, 0.96), Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.55, Vector3(0.0, 0.56, -0.04), apex_release, Vector3(0.94, 1.09, 0.94), Vector3(0.96, 1.06, 0.96), Vector3.ONE, AnimKeyframeData.EaseProfile.HANG_APEX),
+		AnimKeyframeData.create(0.76, Vector3(0.0, 0.28, -0.03), hold_descent, Vector3(0.98, 1.02, 0.98), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.98, Vector3(0.0, -0.13, 0.0), land_pose, Vector3(1.06, 0.93, 1.06), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(1.24, Vector3(0.0, -0.06, 0.0), catch_pose, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
 	]
 	return c
 
 
 static func _build_layup() -> AnimClipData:
+	# Penultimate gather stride -> explosive left-foot launch + driving right knee -> high finger-roll -> cushioned land
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"layup"
-	c.duration_sec = 1.10
+	c.duration_sec = 1.12
 	c.looping = true
 	c.apex_time_sec = 0.56
 	c.ball_mode = BallRig.MODE_LAYUP
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.80
 
 	var gather: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-18.0, 10.0, 0.0),
-		&"hip_l": Vector3(44.0, 0.0, -6.0),
-		&"knee_l": Vector3(-68.0, 0.0, 0.0),
-		&"hip_r": Vector3(-12.0, 0.0, 6.0),
-		&"knee_r": Vector3(-36.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(54.0, 0.0, 12.0),
-		&"elbow_r": Vector3(88.0, 0.0, -10.0),
-		&"shoulder_l": Vector3(38.0, 0.0, -14.0),
-		&"elbow_l": Vector3(74.0, 0.0, 10.0),
+		&"hips": Vector3(-4.0, -14.0, 3.0),
+		&"spine": Vector3(-20.0, 18.0, -3.0),
+		&"head": Vector3(14.0, -4.0, 0.0),
+		&"hip_l": Vector3(48.0, 0.0, -6.0),
+		&"knee_l": Vector3(-70.0, 0.0, 0.0),
+		&"ankle_l": Vector3(24.0, 0.0, 2.0),
+		&"hip_r": Vector3(-18.0, 0.0, 6.0),
+		&"knee_r": Vector3(-42.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-24.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(56.0, 0.0, 12.0),
+		&"elbow_r": Vector3(92.0, 0.0, -10.0),
+		&"shoulder_l": Vector3(40.0, 0.0, -14.0),
+		&"elbow_l": Vector3(76.0, 0.0, 10.0),
+	}
+	var takeoff: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(0.0, 8.0, -4.0),
+		&"spine": Vector3(2.0, -10.0, -4.0),
+		&"head": Vector3(-6.0, 6.0, 0.0),
+		&"hip_r": Vector3(68.0, 0.0, 6.0),  # Lead right knee driving upward!
+		&"knee_r": Vector3(-94.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-14.0, 0.0, 0.0),
+		&"hip_l": Vector3(-16.0, 0.0, -4.0),
+		&"knee_l": Vector3(-12.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-34.0, 0.0, 0.0), # Explosive left takeoff toe-off!
+		&"shoulder_r": Vector3(132.0, 0.0, 10.0),
+		&"elbow_r": Vector3(48.0, 0.0, -6.0),
+		&"shoulder_l": Vector3(32.0, 0.0, -28.0),
+		&"elbow_l": Vector3(60.0, 0.0, 12.0),
 	}
 	var finger_roll: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(8.0, -14.0, -6.0),
-		&"head": Vector3(-12.0, 10.0, 0.0),
-		&"hip_r": Vector3(76.0, 0.0, 6.0), # Classic driving right-knee lift on left-foot takeoff!
-		&"knee_r": Vector3(-92.0, 0.0, 0.0),
+		&"hips": Vector3(4.0, 14.0, -5.0),
+		&"spine": Vector3(9.0, -20.0, -6.0),
+		&"head": Vector3(-14.0, 12.0, 0.0),
+		&"hip_r": Vector3(78.0, 0.0, 6.0),
+		&"knee_r": Vector3(-96.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-20.0, 0.0, 0.0),
 		&"hip_l": Vector3(-14.0, 0.0, -4.0),
-		&"knee_l": Vector3(-12.0, 0.0, 0.0),
-		&"ankle_l": Vector3(-32.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(172.0, 0.0, 8.0),
-		&"elbow_r": Vector3(8.0, 0.0, 0.0),
-		&"wrist_r": Vector3(32.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(24.0, 0.0, -34.0),
+		&"knee_l": Vector3(-14.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-34.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(174.0, 0.0, 8.0),
+		&"elbow_r": Vector3(6.0, 0.0, 0.0),
+		&"wrist_r": Vector3(38.0, 0.0, 0.0), # Soft upward finger-roll flick!
+		&"shoulder_l": Vector3(22.0, 0.0, -36.0),
 		&"elbow_l": Vector3(48.0, 0.0, 12.0),
 	}
+	var land_cushion: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-4.0, 6.0, 2.0),
+		&"spine": Vector3(-18.0, -8.0, 2.0),
+		&"head": Vector3(12.0, 4.0, 0.0),
+		&"hip_l": Vector3(42.0, 0.0, -8.0),
+		&"knee_l": Vector3(-68.0, 0.0, 0.0),
+		&"ankle_l": Vector3(26.0, 0.0, 4.0),
+		&"hip_r": Vector3(34.0, 0.0, 8.0),
+		&"knee_r": Vector3(-58.0, 0.0, 0.0),
+		&"ankle_r": Vector3(22.0, 0.0, -4.0),
+		&"shoulder_r": Vector3(68.0, 0.0, 18.0),
+		&"elbow_r": Vector3(54.0, 0.0, -10.0),
+		&"shoulder_l": Vector3(26.0, 0.0, -24.0),
+		&"elbow_l": Vector3(56.0, 0.0, 10.0),
+	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.14, 0.14), gather, Vector3(1.05, 0.93, 1.05)),
-		AnimKeyframeData.create(0.24, Vector3(0.0, 0.18, 0.0), gather, Vector3(0.95, 1.06, 0.95)),
-		AnimKeyframeData.create(0.56, Vector3(0.0, 0.62, -0.14), finger_roll, Vector3(0.93, 1.10, 0.93)),
-		AnimKeyframeData.create(0.86, Vector3(0.0, -0.10, -0.12), gather, Vector3(1.05, 0.94, 1.05)),
-		AnimKeyframeData.create(1.10, Vector3(0.0, -0.14, 0.14), gather, Vector3(1.05, 0.93, 1.05)),
+		AnimKeyframeData.create(0.00, Vector3(0.0, -0.14, 0.14), gather, Vector3(1.05, 0.93, 1.05), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.24, Vector3(0.0, 0.22, 0.0), takeoff, Vector3(0.95, 1.07, 0.95), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.56, Vector3(0.0, 0.62, -0.14), finger_roll, Vector3(0.93, 1.10, 0.93), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.HANG_APEX),
+		AnimKeyframeData.create(0.86, Vector3(0.0, -0.14, -0.12), land_cushion, Vector3(1.06, 0.92, 1.06), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(1.12, Vector3(0.0, -0.14, 0.14), gather, Vector3(1.05, 0.93, 1.05), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
 	]
 	return c
 
 
 static func _build_dunk() -> AnimClipData:
+	# Gathered penultimate punch -> explosive vertical launch + tomahawk cock-back -> violent flush -> heavy cushion landing
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"dunk"
-	c.duration_sec = 1.25
+	c.duration_sec = 1.26
 	c.looping = true
 	c.apex_time_sec = 0.62
 	c.ball_mode = BallRig.MODE_DUNK
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.75
 
 	var crouch: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-24.0, 0.0, 0.0),
-		&"head": Vector3(16.0, 0.0, 0.0),
-		&"hip_l": Vector3(56.0, 0.0, -10.0),
-		&"knee_l": Vector3(-88.0, 0.0, 0.0),
-		&"hip_r": Vector3(56.0, 0.0, 10.0),
-		&"knee_r": Vector3(-88.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(36.0, 0.0, 18.0),
-		&"elbow_r": Vector3(72.0, 0.0, -10.0),
-		&"shoulder_l": Vector3(24.0, 0.0, -24.0),
-		&"elbow_l": Vector3(62.0, 0.0, 10.0),
+		&"hips": Vector3(-6.0, -10.0, 0.0),
+		&"spine": Vector3(-26.0, 12.0, 0.0),
+		&"head": Vector3(18.0, -4.0, 0.0),
+		&"hip_l": Vector3(60.0, 0.0, -10.0),
+		&"knee_l": Vector3(-90.0, 0.0, 0.0),
+		&"ankle_l": Vector3(28.0, 0.0, 4.0),
+		&"hip_r": Vector3(50.0, 0.0, 10.0),
+		&"knee_r": Vector3(-82.0, 0.0, 0.0),
+		&"ankle_r": Vector3(26.0, 0.0, -4.0),
+		&"shoulder_r": Vector3(34.0, 0.0, 20.0),
+		&"elbow_r": Vector3(76.0, 0.0, -10.0),
+		&"shoulder_l": Vector3(22.0, 0.0, -26.0),
+		&"elbow_l": Vector3(64.0, 0.0, 10.0),
 	}
 	var cock_back: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(18.0, -18.0, -8.0),
-		&"head": Vector3(-14.0, 16.0, 0.0),
-		&"hip_l": Vector3(-16.0, 0.0, -8.0),
-		&"knee_l": Vector3(-52.0, 0.0, 0.0),
-		&"hip_r": Vector3(26.0, 0.0, 8.0),
-		&"knee_r": Vector3(-68.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(205.0, 0.0, 22.0), # Tomahawk cock-back!
-		&"elbow_r": Vector3(44.0, 0.0, -10.0),
-		&"shoulder_l": Vector3(52.0, 0.0, -48.0),
-		&"elbow_l": Vector3(38.0, 0.0, 14.0),
+		&"hips": Vector3(6.0, 14.0, -6.0),
+		&"spine": Vector3(20.0, -26.0, -8.0), # Big athletic chest arch & contra-body coil!
+		&"head": Vector3(-16.0, 18.0, 0.0),
+		&"hip_l": Vector3(-18.0, 0.0, -8.0),
+		&"knee_l": Vector3(-58.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-34.0, 0.0, 0.0),
+		&"hip_r": Vector3(44.0, 0.0, 8.0),   # Lead knee driving high!
+		&"knee_r": Vector3(-84.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-28.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(208.0, 0.0, 22.0), # Tomahawk cock-back!
+		&"elbow_r": Vector3(46.0, 0.0, -10.0),
+		&"wrist_r": Vector3(26.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(52.0, 0.0, -50.0),
+		&"elbow_l": Vector3(40.0, 0.0, 14.0),
 	}
 	var slam_flush: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-20.0, 12.0, 6.0),
-		&"head": Vector3(10.0, -8.0, 0.0),
-		&"hip_l": Vector3(28.0, 0.0, -8.0),
-		&"knee_l": Vector3(-42.0, 0.0, 0.0),
-		&"hip_r": Vector3(34.0, 0.0, 8.0),
-		&"knee_r": Vector3(-46.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(136.0, 0.0, 8.0), # Powerful downward slam!
-		&"elbow_r": Vector3(12.0, 0.0, 0.0),
-		&"wrist_r": Vector3(-68.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(-28.0, 0.0, -36.0),
-		&"elbow_l": Vector3(42.0, 0.0, 8.0),
+		&"hips": Vector3(-4.0, -10.0, 4.0),
+		&"spine": Vector3(-22.0, 18.0, 6.0),
+		&"head": Vector3(12.0, -10.0, 0.0),
+		&"hip_l": Vector3(30.0, 0.0, -8.0),
+		&"knee_l": Vector3(-44.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-24.0, 0.0, 0.0),
+		&"hip_r": Vector3(36.0, 0.0, 8.0),
+		&"knee_r": Vector3(-48.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-24.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(134.0, 0.0, 8.0), # Violent downward flush!
+		&"elbow_r": Vector3(10.0, 0.0, 0.0),
+		&"wrist_r": Vector3(-72.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(-32.0, 0.0, -38.0),
+		&"elbow_l": Vector3(44.0, 0.0, 8.0),
 	}
+	var heavy_land: Dictionary[StringName, Vector3] = crouch.duplicate()
+	heavy_land[&"hip_l"] = Vector3(54.0, 0.0, -12.0)
+	heavy_land[&"knee_l"] = Vector3(-86.0, 0.0, 0.0)
+	heavy_land[&"hip_r"] = Vector3(58.0, 0.0, 12.0)
+	heavy_land[&"knee_r"] = Vector3(-88.0, 0.0, 0.0)
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.22, 0.16), crouch, Vector3(1.08, 0.89, 1.08), Vector3(1.05, 0.94, 1.05)),
-		AnimKeyframeData.create(0.38, Vector3(0.0, 0.72, 0.0), cock_back, Vector3(0.91, 1.12, 0.91), Vector3(0.94, 1.08, 0.94)),
-		AnimKeyframeData.create(0.62, Vector3(0.0, 0.78, -0.14), slam_flush, Vector3(0.93, 1.10, 0.93), Vector3(0.96, 1.06, 0.96), Vector3(1.06, 1.06, 1.06)),
-		AnimKeyframeData.create(0.96, Vector3(0.0, -0.18, -0.10), crouch, Vector3(1.08, 0.90, 1.08)),
-		AnimKeyframeData.create(1.25, Vector3(0.0, -0.22, 0.16), crouch, Vector3(1.08, 0.89, 1.08)),
+		AnimKeyframeData.create(0.00, Vector3(0.0, -0.22, 0.16), crouch, Vector3(1.08, 0.89, 1.08), Vector3(1.05, 0.94, 1.05), Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.38, Vector3(0.0, 0.72, 0.0), cock_back, Vector3(0.91, 1.12, 0.91), Vector3(0.94, 1.08, 0.94), Vector3.ONE, AnimKeyframeData.EaseProfile.HANG_APEX),
+		AnimKeyframeData.create(0.62, Vector3(0.0, 0.78, -0.14), slam_flush, Vector3(0.93, 1.10, 0.93), Vector3(0.96, 1.06, 0.96), Vector3(1.06, 1.06, 1.06), AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.96, Vector3(0.0, -0.20, -0.10), heavy_land, Vector3(1.09, 0.88, 1.09), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(1.26, Vector3(0.0, -0.22, 0.16), crouch, Vector3(1.08, 0.89, 1.08), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
 	]
 	return c
 
 
 static func _build_block() -> AnimClipData:
-	# Quick anticipation dip -> real vertical leap (+0.54m hips lift) -> high swatting reach -> follow-through -> landing
+	# Asymmetric help-defense stance -> deep coil -> explosive +0.54m vertical swat -> crisp chop -> cushioned land
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"block"
-	c.duration_sec = 1.05
+	c.duration_sec = 1.06
 	c.looping = true
 	c.apex_time_sec = 0.42
 	c.ball_mode = BallRig.MODE_NONE
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.80
 
 	var ready_def: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-14.0, 0.0, 0.0),
-		&"head": Vector3(10.0, 0.0, 0.0),
-		&"hip_l": Vector3(32.0, 0.0, -10.0),
-		&"knee_l": Vector3(-54.0, 0.0, 0.0),
-		&"ankle_l": Vector3(22.0, 0.0, 0.0),
-		&"hip_r": Vector3(32.0, 0.0, 10.0),
-		&"knee_r": Vector3(-54.0, 0.0, 0.0),
-		&"ankle_r": Vector3(22.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(26.0, 0.0, -26.0),
+		&"hips": Vector3(-3.0, -10.0, 0.0),
+		&"spine": Vector3(-15.0, 10.0, 0.0),
+		&"head": Vector3(11.0, 0.0, 0.0),
+		&"hip_l": Vector3(36.0, 2.0, -11.0),
+		&"knee_l": Vector3(-56.0, 0.0, 0.0),
+		&"ankle_l": Vector3(22.0, 0.0, 4.0),
+		&"hip_r": Vector3(24.0, -4.0, 11.0),
+		&"knee_r": Vector3(-48.0, 0.0, 0.0),
+		&"ankle_r": Vector3(16.0, 0.0, -4.0),
+		&"shoulder_l": Vector3(26.0, 0.0, -28.0),
 		&"elbow_l": Vector3(64.0, 0.0, 10.0),
-		&"shoulder_r": Vector3(28.0, 0.0, 26.0),
-		&"elbow_r": Vector3(64.0, 0.0, -10.0),
+		&"shoulder_r": Vector3(32.0, 0.0, 24.0),
+		&"elbow_r": Vector3(68.0, 0.0, -10.0),
 	}
 	var coil_dip: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-24.0, 6.0, 0.0),
-		&"head": Vector3(16.0, -4.0, 0.0),
-		&"hip_l": Vector3(54.0, 0.0, -12.0),
+		&"hips": Vector3(-6.0, 8.0, 0.0),
+		&"spine": Vector3(-24.0, -10.0, 0.0),
+		&"head": Vector3(16.0, 4.0, 0.0),
+		&"hip_l": Vector3(56.0, 0.0, -12.0),
 		&"knee_l": Vector3(-86.0, 0.0, 0.0),
-		&"ankle_l": Vector3(32.0, 0.0, 0.0),
-		&"hip_r": Vector3(54.0, 0.0, 12.0),
-		&"knee_r": Vector3(-86.0, 0.0, 0.0),
-		&"ankle_r": Vector3(32.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(-22.0, 0.0, -20.0),
-		&"elbow_l": Vector3(72.0, 0.0, 8.0),
-		&"shoulder_r": Vector3(-26.0, 0.0, 20.0),
-		&"elbow_r": Vector3(76.0, 0.0, -8.0),
+		&"ankle_l": Vector3(30.0, 0.0, 4.0),
+		&"hip_r": Vector3(50.0, 0.0, 12.0),
+		&"knee_r": Vector3(-82.0, 0.0, 0.0),
+		&"ankle_r": Vector3(28.0, 0.0, -4.0),
+		&"shoulder_l": Vector3(-24.0, 0.0, -22.0),
+		&"elbow_l": Vector3(74.0, 0.0, 8.0),
+		&"shoulder_r": Vector3(-28.0, 0.0, 22.0),
+		&"elbow_r": Vector3(78.0, 0.0, -8.0),
 	}
 	var swat_peak: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(2.0, -8.0, 0.0),
-		&"spine": Vector3(8.0, -12.0, -4.0),
-		&"head": Vector3(-14.0, 12.0, 0.0),
-		&"hip_l": Vector3(6.0, 0.0, -6.0),
-		&"knee_l": Vector3(-12.0, 0.0, 0.0),
-		&"ankle_l": Vector3(-28.0, 0.0, 0.0),
-		&"hip_r": Vector3(10.0, 0.0, 6.0),
-		&"knee_r": Vector3(-16.0, 0.0, 0.0),
+		&"hips": Vector3(3.0, -12.0, -3.0),
+		&"spine": Vector3(9.0, 16.0, -5.0),
+		&"head": Vector3(-14.0, -6.0, 0.0),
+		&"hip_l": Vector3(8.0, 0.0, -6.0),
+		&"knee_l": Vector3(-14.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-32.0, 0.0, 0.0),
+		&"hip_r": Vector3(24.0, 0.0, 6.0),
+		&"knee_r": Vector3(-34.0, 0.0, 0.0),
 		&"ankle_r": Vector3(-28.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(176.0, 0.0, 12.0),
+		&"shoulder_r": Vector3(178.0, 0.0, 10.0),
 		&"elbow_r": Vector3(6.0, 0.0, 0.0),
-		&"wrist_r": Vector3(-16.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(148.0, 0.0, -26.0),
-		&"elbow_l": Vector3(24.0, 0.0, 8.0),
+		&"wrist_r": Vector3(-14.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(144.0, 0.0, -28.0),
+		&"elbow_l": Vector3(26.0, 0.0, 8.0),
 	}
 	var swat_chop: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(-2.0, 6.0, 0.0),
-		&"spine": Vector3(-6.0, 10.0, 4.0),
-		&"head": Vector3(4.0, -8.0, 0.0),
-		&"hip_l": Vector3(14.0, 0.0, -6.0),
-		&"knee_l": Vector3(-24.0, 0.0, 0.0),
-		&"ankle_l": Vector3(-16.0, 0.0, 0.0),
-		&"hip_r": Vector3(18.0, 0.0, 6.0),
-		&"knee_r": Vector3(-28.0, 0.0, 0.0),
-		&"ankle_r": Vector3(-16.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(138.0, 0.0, -12.0),
+		&"hips": Vector3(-2.0, 8.0, 2.0),
+		&"spine": Vector3(-7.0, -12.0, 4.0),
+		&"head": Vector3(4.0, 4.0, 0.0),
+		&"hip_l": Vector3(16.0, 0.0, -6.0),
+		&"knee_l": Vector3(-26.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-18.0, 0.0, 0.0),
+		&"hip_r": Vector3(20.0, 0.0, 6.0),
+		&"knee_r": Vector3(-30.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-18.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(136.0, 0.0, -14.0),
 		&"elbow_r": Vector3(14.0, 0.0, 0.0),
-		&"wrist_r": Vector3(-56.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(112.0, 0.0, -34.0),
-		&"elbow_l": Vector3(38.0, 0.0, 10.0),
+		&"wrist_r": Vector3(-60.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(110.0, 0.0, -34.0),
+		&"elbow_l": Vector3(40.0, 0.0, 10.0),
 	}
 	var land_absorb: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-20.0, 4.0, 0.0),
-		&"head": Vector3(14.0, -4.0, 0.0),
-		&"hip_l": Vector3(46.0, 0.0, -12.0),
-		&"knee_l": Vector3(-76.0, 0.0, 0.0),
-		&"ankle_l": Vector3(30.0, 0.0, 0.0),
-		&"hip_r": Vector3(46.0, 0.0, 12.0),
-		&"knee_r": Vector3(-76.0, 0.0, 0.0),
-		&"ankle_r": Vector3(30.0, 0.0, 0.0),
+		&"hips": Vector3(-4.0, -6.0, 0.0),
+		&"spine": Vector3(-20.0, 8.0, 0.0),
+		&"head": Vector3(14.0, -2.0, 0.0),
+		&"hip_l": Vector3(48.0, 0.0, -12.0),
+		&"knee_l": Vector3(-78.0, 0.0, 0.0),
+		&"ankle_l": Vector3(30.0, 0.0, 4.0),
+		&"hip_r": Vector3(42.0, 0.0, 12.0),
+		&"knee_r": Vector3(-72.0, 0.0, 0.0),
+		&"ankle_r": Vector3(28.0, 0.0, -4.0),
 		&"shoulder_l": Vector3(34.0, 0.0, -32.0),
 		&"elbow_l": Vector3(58.0, 0.0, 12.0),
 		&"shoulder_r": Vector3(68.0, 0.0, 22.0),
 		&"elbow_r": Vector3(44.0, 0.0, -8.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.10, 0.0), ready_def, Vector3(1.02, 0.97, 1.02)),
-		AnimKeyframeData.create(0.16, Vector3(0.0, -0.22, 0.04), coil_dip, Vector3(1.06, 0.91, 1.06), Vector3(1.03, 0.96, 1.03)),
-		AnimKeyframeData.create(0.42, Vector3(0.0, 0.54, -0.06), swat_peak, Vector3(0.93, 1.10, 0.93), Vector3(0.96, 1.06, 0.96)),
-		AnimKeyframeData.create(0.58, Vector3(0.0, 0.40, -0.08), swat_chop, Vector3(0.96, 1.05, 0.96)),
-		AnimKeyframeData.create(0.84, Vector3(0.0, -0.18, -0.02), land_absorb, Vector3(1.06, 0.92, 1.06)),
-		AnimKeyframeData.create(1.05, Vector3(0.0, -0.10, 0.0), ready_def, Vector3(1.02, 0.97, 1.02)),
+		AnimKeyframeData.create(0.00, Vector3(0.0, -0.10, 0.0), ready_def, Vector3(1.02, 0.97, 1.02), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.LINEAR),
+		AnimKeyframeData.create(0.16, Vector3(0.0, -0.22, 0.04), coil_dip, Vector3(1.06, 0.91, 1.06), Vector3(1.03, 0.96, 1.03), Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.42, Vector3(0.0, 0.54, -0.06), swat_peak, Vector3(0.93, 1.10, 0.93), Vector3(0.96, 1.06, 0.96), Vector3.ONE, AnimKeyframeData.EaseProfile.HANG_APEX),
+		AnimKeyframeData.create(0.58, Vector3(0.0, 0.40, -0.08), swat_chop, Vector3(0.96, 1.05, 0.96), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.84, Vector3(0.0, -0.18, -0.02), land_absorb, Vector3(1.06, 0.92, 1.06), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(1.06, Vector3(0.0, -0.10, 0.0), ready_def, Vector3(1.02, 0.97, 1.02), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
 	]
 	return c
 
 
 static func _build_steal() -> AnimClipData:
-	# Low wide defensive stance -> quick lateral lunge + aggressive reach/swipe -> cross-body slap -> recovery
+	# Asymmetric active-hands defense -> explosive lunge poke-swipe -> cross-body recoil -> recovery
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"steal"
-	c.duration_sec = 0.85
+	c.duration_sec = 0.86
 	c.looping = true
 	c.ball_mode = BallRig.MODE_NONE
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.80
 
 	var def_stance: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-20.0, 0.0, 0.0),
+		&"hips": Vector3(-4.0, -12.0, 0.0),
+		&"spine": Vector3(-20.0, 12.0, 0.0),
 		&"head": Vector3(16.0, 0.0, 0.0),
-		&"hip_l": Vector3(42.0, 0.0, -20.0),
-		&"knee_l": Vector3(-70.0, 0.0, 0.0),
+		&"hip_l": Vector3(46.0, 4.0, -18.0),
+		&"knee_l": Vector3(-72.0, 0.0, 0.0),
 		&"ankle_l": Vector3(26.0, 0.0, 8.0),
-		&"hip_r": Vector3(42.0, 0.0, 20.0),
-		&"knee_r": Vector3(-70.0, 0.0, 0.0),
-		&"ankle_r": Vector3(26.0, 0.0, -8.0),
-		&"shoulder_l": Vector3(28.0, 0.0, -44.0),
-		&"elbow_l": Vector3(54.0, 0.0, 12.0),
-		&"shoulder_r": Vector3(28.0, 0.0, 44.0),
-		&"elbow_r": Vector3(54.0, 0.0, -12.0),
+		&"hip_r": Vector3(34.0, -6.0, 22.0),
+		&"knee_r": Vector3(-62.0, 0.0, 0.0),
+		&"ankle_r": Vector3(20.0, 0.0, -10.0),
+		&"shoulder_l": Vector3(32.0, 0.0, -44.0),
+		&"elbow_l": Vector3(56.0, 0.0, 12.0),
+		&"shoulder_r": Vector3(24.0, 0.0, 42.0),
+		&"elbow_r": Vector3(64.0, 0.0, -12.0),
 	}
 	var lunge_reach: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 22.0, -6.0),
-		&"spine": Vector3(-30.0, 32.0, -8.0),
+		&"hips": Vector3(-4.0, 22.0, -7.0),
+		&"spine": Vector3(-30.0, 30.0, -8.0),
 		&"head": Vector3(22.0, -28.0, 4.0),
-		&"hip_l": Vector3(60.0, 0.0, -16.0),
+		&"hip_l": Vector3(62.0, 4.0, -16.0),
 		&"knee_l": Vector3(-84.0, 0.0, 0.0),
 		&"ankle_l": Vector3(26.0, 0.0, 6.0),
-		&"hip_r": Vector3(-14.0, 0.0, 28.0),
+		&"hip_r": Vector3(-16.0, 0.0, 28.0),
 		&"knee_r": Vector3(-22.0, 0.0, 0.0),
-		&"ankle_r": Vector3(16.0, 0.0, -12.0),
-		&"shoulder_r": Vector3(104.0, 0.0, -28.0),
-		&"elbow_r": Vector3(8.0, 0.0, 0.0),
-		&"wrist_r": Vector3(-36.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-24.0, 0.0, -12.0), # Explosive trail toe-push!
+		&"shoulder_r": Vector3(106.0, 0.0, -28.0),
+		&"elbow_r": Vector3(6.0, 0.0, 0.0),
+		&"wrist_r": Vector3(-46.0, 0.0, 0.0),
 		&"shoulder_l": Vector3(-28.0, 0.0, -52.0),
-		&"elbow_l": Vector3(42.0, 0.0, 12.0),
+		&"elbow_l": Vector3(44.0, 0.0, 12.0),
 	}
 	var swipe_follow: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 8.0, -3.0),
-		&"spine": Vector3(-24.0, -12.0, 4.0),
+		&"hips": Vector3(-3.0, 8.0, -3.0),
+		&"spine": Vector3(-24.0, -16.0, 4.0),
 		&"head": Vector3(18.0, 10.0, 0.0),
 		&"hip_l": Vector3(50.0, 0.0, -18.0),
 		&"knee_l": Vector3(-74.0, 0.0, 0.0),
-		&"hip_r": Vector3(12.0, 0.0, 24.0),
+		&"ankle_l": Vector3(24.0, 0.0, 6.0),
+		&"hip_r": Vector3(14.0, 0.0, 24.0),
 		&"knee_r": Vector3(-42.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(64.0, 0.0, 26.0),
-		&"elbow_r": Vector3(38.0, 0.0, -18.0),
-		&"wrist_r": Vector3(-20.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(10.0, 0.0, -48.0),
+		&"ankle_r": Vector3(14.0, 0.0, -8.0),
+		&"shoulder_r": Vector3(62.0, 0.0, 28.0),
+		&"elbow_r": Vector3(42.0, 0.0, -18.0),
+		&"wrist_r": Vector3(-24.0, 0.0, 0.0),
+		&"shoulder_l": Vector3(12.0, 0.0, -48.0),
 		&"elbow_l": Vector3(58.0, 0.0, 12.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.04, -0.17, 0.02), def_stance, Vector3(1.04, 0.95, 1.04)),
-		AnimKeyframeData.create(0.22, Vector3(-0.22, -0.21, -0.24), lunge_reach, Vector3(1.06, 0.93, 1.06)),
-		AnimKeyframeData.create(0.42, Vector3(-0.14, -0.19, -0.15), swipe_follow, Vector3(1.04, 0.95, 1.04)),
-		AnimKeyframeData.create(0.66, Vector3(0.02, -0.15, 0.0), def_stance, Vector3(1.03, 0.96, 1.03)),
-		AnimKeyframeData.create(0.85, Vector3(0.04, -0.17, 0.02), def_stance, Vector3(1.04, 0.95, 1.04)),
+		AnimKeyframeData.create(0.00, Vector3(0.04, -0.17, 0.02), def_stance, Vector3(1.04, 0.95, 1.04), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.22, Vector3(-0.22, -0.21, -0.24), lunge_reach, Vector3(1.06, 0.93, 1.06), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.42, Vector3(-0.14, -0.19, -0.15), swipe_follow, Vector3(1.04, 0.95, 1.04), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(0.66, Vector3(0.02, -0.15, 0.0), def_stance, Vector3(1.03, 0.96, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.86, Vector3(0.04, -0.17, 0.02), def_stance, Vector3(1.04, 0.95, 1.04), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.LINEAR),
 	]
 	return c
 
 
 static func _build_pass() -> AnimClipData:
+	# Staggered triple-threat chest/push pass: load -> explosive lead step-in + loose whippy wrist snap -> recover
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"pass"
-	c.duration_sec = 0.75
+	c.duration_sec = 0.76
 	c.looping = true
 	c.ball_mode = BallRig.MODE_PASS
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.85
 
 	var load_p: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-10.0, 0.0, 0.0),
-		&"hip_l": Vector3(24.0, 0.0, -8.0),
-		&"knee_l": Vector3(-44.0, 0.0, 0.0),
-		&"hip_r": Vector3(20.0, 0.0, 8.0),
-		&"knee_r": Vector3(-40.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(42.0, 0.0, -14.0),
-		&"elbow_l": Vector3(84.0, 0.0, 16.0),
-		&"shoulder_r": Vector3(42.0, 0.0, 14.0),
-		&"elbow_r": Vector3(84.0, 0.0, -16.0),
+		&"hips": Vector3(-3.0, -10.0, 0.0),
+		&"spine": Vector3(-10.0, 10.0, 0.0),
+		&"head": Vector3(6.0, 0.0, 0.0),
+		&"hip_l": Vector3(26.0, 2.0, -8.0),
+		&"knee_l": Vector3(-46.0, 0.0, 0.0),
+		&"ankle_l": Vector3(18.0, 0.0, 3.0),
+		&"hip_r": Vector3(16.0, -3.0, 8.0),
+		&"knee_r": Vector3(-36.0, 0.0, 0.0),
+		&"ankle_r": Vector3(12.0, 0.0, -3.0),
+		&"shoulder_l": Vector3(44.0, 0.0, -14.0),
+		&"elbow_l": Vector3(88.0, 0.0, 18.0),
+		&"wrist_l": Vector3(24.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(44.0, 0.0, 14.0),
+		&"elbow_r": Vector3(88.0, 0.0, -18.0),
+		&"wrist_r": Vector3(24.0, 0.0, 0.0),
 	}
 	var push_p: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-18.0, 0.0, 0.0),
-		&"head": Vector3(12.0, 0.0, 0.0),
-		&"hip_l": Vector3(44.0, 0.0, -8.0),
-		&"knee_l": Vector3(-56.0, 0.0, 0.0),
-		&"hip_r": Vector3(-14.0, 0.0, 8.0),
-		&"knee_r": Vector3(-24.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(96.0, 0.0, -6.0),
-		&"elbow_l": Vector3(10.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(96.0, 0.0, 6.0),
-		&"elbow_r": Vector3(10.0, 0.0, 0.0),
+		&"hips": Vector3(-4.0, 12.0, 0.0),
+		&"spine": Vector3(-19.0, -10.0, 0.0),
+		&"head": Vector3(13.0, 0.0, 0.0),
+		&"hip_l": Vector3(48.0, 0.0, -8.0),
+		&"knee_l": Vector3(-60.0, 0.0, 0.0),
+		&"ankle_l": Vector3(16.0, 0.0, 3.0),
+		&"hip_r": Vector3(-18.0, 0.0, 8.0),
+		&"knee_r": Vector3(-22.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-24.0, 0.0, -3.0), # Trail toe-off push into pass!
+		&"shoulder_l": Vector3(98.0, 0.0, -4.0),
+		&"elbow_l": Vector3(8.0, 0.0, 0.0),
+		&"wrist_l": Vector3(-56.0, 0.0, -28.0), # Crisp thumbs-down pass snap!
+		&"shoulder_r": Vector3(98.0, 0.0, 4.0),
+		&"elbow_r": Vector3(8.0, 0.0, 0.0),
+		&"wrist_r": Vector3(-56.0, 0.0, 28.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.09, 0.04), load_p, Vector3(1.03, 0.96, 1.03)),
-		AnimKeyframeData.create(0.32, Vector3(0.0, -0.11, -0.18), push_p, Vector3(0.97, 1.03, 0.97)),
-		AnimKeyframeData.create(0.50, Vector3(0.0, -0.10, -0.14), push_p, Vector3.ONE),
-		AnimKeyframeData.create(0.75, Vector3(0.0, -0.09, 0.04), load_p, Vector3(1.03, 0.96, 1.03)),
+		AnimKeyframeData.create(0.00, Vector3(0.0, -0.09, 0.04), load_p, Vector3(1.03, 0.96, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.30, Vector3(0.0, -0.11, -0.18), push_p, Vector3(0.97, 1.03, 0.97), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.48, Vector3(0.0, -0.10, -0.14), push_p, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(0.76, Vector3(0.0, -0.09, 0.04), load_p, Vector3(1.03, 0.96, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
 	]
 	return c
 
 
 static func _build_celebrate() -> AnimClipData:
-	# Energetic victory hop + double arms raised sky-high + hard fist-pump downbeat + upbeat bounce & head tilt
+	# Energetic swagger victory hop + double arms sky-high + hard fist-pump downbeat + cushioned landing
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"celebrate"
 	c.duration_sec = 1.24
 	c.looping = true
 	c.ball_mode = BallRig.MODE_NONE
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.65
 
 	var coil_bounce: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -8.0, 0.0),
-		&"spine": Vector3(-10.0, -8.0, 0.0),
+		&"hips": Vector3(-3.0, -12.0, -2.0),
+		&"spine": Vector3(-11.0, 10.0, 2.0),
 		&"head": Vector3(6.0, 8.0, -6.0),
-		&"hip_l": Vector3(36.0, 0.0, -10.0),
-		&"knee_l": Vector3(-60.0, 0.0, 0.0),
-		&"ankle_l": Vector3(24.0, 0.0, 0.0),
-		&"hip_r": Vector3(36.0, 0.0, 10.0),
-		&"knee_r": Vector3(-60.0, 0.0, 0.0),
-		&"ankle_r": Vector3(24.0, 0.0, 0.0),
+		&"hip_l": Vector3(40.0, 2.0, -10.0),
+		&"knee_l": Vector3(-64.0, 0.0, 0.0),
+		&"ankle_l": Vector3(24.0, 0.0, 4.0),
+		&"hip_r": Vector3(32.0, -4.0, 10.0),
+		&"knee_r": Vector3(-56.0, 0.0, 0.0),
+		&"ankle_r": Vector3(22.0, 0.0, -4.0),
 		&"shoulder_l": Vector3(32.0, 0.0, -30.0),
-		&"elbow_l": Vector3(108.0, 0.0, 12.0),
-		&"shoulder_r": Vector3(32.0, 0.0, 30.0),
-		&"elbow_r": Vector3(108.0, 0.0, -12.0),
+		&"elbow_l": Vector3(110.0, 0.0, 12.0),
+		&"shoulder_r": Vector3(36.0, 0.0, 30.0),
+		&"elbow_r": Vector3(110.0, 0.0, -12.0),
 	}
 	var victory_v_hop: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 6.0, 0.0),
-		&"spine": Vector3(12.0, 8.0, 0.0),
+		&"hips": Vector3(3.0, 10.0, 0.0),
+		&"spine": Vector3(13.0, -8.0, 0.0),
 		&"head": Vector3(-16.0, -4.0, 8.0),
-		&"hip_l": Vector3(12.0, 0.0, -12.0),
-		&"knee_l": Vector3(-22.0, 0.0, 0.0),
-		&"ankle_l": Vector3(-22.0, 0.0, 0.0),
-		&"hip_r": Vector3(12.0, 0.0, 12.0),
-		&"knee_r": Vector3(-22.0, 0.0, 0.0),
-		&"ankle_r": Vector3(-22.0, 0.0, 0.0),
+		&"hip_l": Vector3(16.0, 0.0, -12.0),
+		&"knee_l": Vector3(-28.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-28.0, 0.0, 0.0),
+		&"hip_r": Vector3(10.0, 0.0, 12.0),
+		&"knee_r": Vector3(-20.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-28.0, 0.0, 0.0),
 		&"shoulder_l": Vector3(162.0, 0.0, -32.0),
 		&"elbow_l": Vector3(18.0, 0.0, 6.0),
-		&"shoulder_r": Vector3(166.0, 0.0, 32.0),
-		&"elbow_r": Vector3(16.0, 0.0, -6.0),
+		&"shoulder_r": Vector3(168.0, 0.0, 32.0),
+		&"elbow_r": Vector3(14.0, 0.0, -6.0),
 	}
 	var fist_pump_down: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -10.0, -4.0),
-		&"spine": Vector3(-12.0, -12.0, 4.0),
+		&"hips": Vector3(-4.0, -12.0, -4.0),
+		&"spine": Vector3(-14.0, 10.0, 4.0),
 		&"head": Vector3(6.0, 10.0, -8.0),
-		&"hip_l": Vector3(40.0, 0.0, -12.0),
-		&"knee_l": Vector3(-66.0, 0.0, 0.0),
-		&"ankle_l": Vector3(26.0, 0.0, 0.0),
-		&"hip_r": Vector3(38.0, 0.0, 12.0),
-		&"knee_r": Vector3(-62.0, 0.0, 0.0),
-		&"ankle_r": Vector3(24.0, 0.0, 0.0),
+		&"hip_l": Vector3(44.0, 0.0, -12.0),
+		&"knee_l": Vector3(-70.0, 0.0, 0.0),
+		&"ankle_l": Vector3(26.0, 0.0, 4.0),
+		&"hip_r": Vector3(36.0, 0.0, 12.0),
+		&"knee_r": Vector3(-60.0, 0.0, 0.0),
+		&"ankle_r": Vector3(24.0, 0.0, -4.0),
 		&"shoulder_l": Vector3(54.0, 0.0, -46.0),
 		&"elbow_l": Vector3(114.0, 0.0, 18.0),
 		&"shoulder_r": Vector3(58.0, 0.0, 46.0),
 		&"elbow_r": Vector3(114.0, 0.0, -18.0),
 	}
 	var hype_punch_hop: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 10.0, 4.0),
-		&"spine": Vector3(10.0, -10.0, -4.0),
+		&"hips": Vector3(2.0, 12.0, 4.0),
+		&"spine": Vector3(10.0, -12.0, -4.0),
 		&"head": Vector3(-14.0, 8.0, -8.0),
-		&"hip_l": Vector3(20.0, 0.0, -10.0),
-		&"knee_l": Vector3(-34.0, 0.0, 0.0),
+		&"hip_l": Vector3(24.0, 0.0, -10.0),
+		&"knee_l": Vector3(-40.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-24.0, 0.0, 0.0),
 		&"hip_r": Vector3(10.0, 0.0, 12.0),
 		&"knee_r": Vector3(-18.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(172.0, 0.0, 22.0),
+		&"ankle_r": Vector3(-26.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(174.0, 0.0, 22.0),
 		&"elbow_r": Vector3(10.0, 0.0, 0.0),
 		&"shoulder_l": Vector3(144.0, 0.0, -38.0),
 		&"elbow_l": Vector3(42.0, 0.0, 12.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.12, 0.0), coil_bounce, Vector3(1.05, 0.94, 1.05)),
-		AnimKeyframeData.create(0.28, Vector3(0.0, 0.32, 0.0), victory_v_hop, Vector3(0.94, 1.09, 0.94), Vector3(0.96, 1.06, 0.96), Vector3(1.08, 1.08, 1.08)),
-		AnimKeyframeData.create(0.56, Vector3(-0.04, -0.14, 0.0), fist_pump_down, Vector3(1.06, 0.93, 1.06)),
-		AnimKeyframeData.create(0.88, Vector3(0.04, 0.26, 0.0), hype_punch_hop, Vector3(0.95, 1.07, 0.95), Vector3(0.97, 1.04, 0.97), Vector3(1.06, 1.06, 1.06)),
-		AnimKeyframeData.create(1.24, Vector3(0.0, -0.12, 0.0), coil_bounce, Vector3(1.05, 0.94, 1.05)),
+		AnimKeyframeData.create(0.00, Vector3(0.0, -0.12, 0.0), coil_bounce, Vector3(1.05, 0.94, 1.05), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.28, Vector3(0.0, 0.32, 0.0), victory_v_hop, Vector3(0.94, 1.09, 0.94), Vector3(0.96, 1.06, 0.96), Vector3(1.08, 1.08, 1.08), AnimKeyframeData.EaseProfile.HANG_APEX),
+		AnimKeyframeData.create(0.56, Vector3(-0.04, -0.14, 0.0), fist_pump_down, Vector3(1.06, 0.93, 1.06), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(0.88, Vector3(0.04, 0.26, 0.0), hype_punch_hop, Vector3(0.95, 1.07, 0.95), Vector3(0.97, 1.04, 0.97), Vector3(1.06, 1.06, 1.06), AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(1.24, Vector3(0.0, -0.12, 0.0), coil_bounce, Vector3(1.05, 0.94, 1.05), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
 	]
 	return c
 
 
 static func _build_dejected() -> AnimClipData:
-	# Visibly slumped spine & shoulders, downcast head shaking slowly, hands resting heavy on knees/hips
+	# Asymmetric slumped exhaustion, staggered heavy stance, shaking head, hands resting heavy on hips/thighs
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"dejected"
 	c.duration_sec = 1.80
 	c.looping = true
 	c.ball_mode = BallRig.MODE_NONE
+	c.kinematic_lag_scale = 0.80
+	c.gaze_weight = 0.0
 
 	var slump_left: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -5.0, -3.0),
-		&"spine": Vector3(-22.0, -5.0, -4.0),
+		&"hips": Vector3(-2.0, -9.0, -4.0),
+		&"spine": Vector3(-22.0, 5.0, -4.0),
 		&"neck": Vector3(-10.0, 0.0, 0.0),
 		&"head": Vector3(-18.0, -14.0, 6.0),
-		&"hip_l": Vector3(28.0, 0.0, -8.0),
-		&"knee_l": Vector3(-48.0, 0.0, 0.0),
-		&"ankle_l": Vector3(20.0, 0.0, 0.0),
-		&"hip_r": Vector3(24.0, 0.0, 8.0),
-		&"knee_r": Vector3(-42.0, 0.0, 0.0),
-		&"ankle_r": Vector3(18.0, 0.0, 0.0),
+		&"hip_l": Vector3(32.0, 3.0, -8.0),
+		&"knee_l": Vector3(-52.0, 0.0, 0.0),
+		&"ankle_l": Vector3(20.0, 0.0, 3.0),
+		&"hip_r": Vector3(18.0, -4.0, 9.0),
+		&"knee_r": Vector3(-34.0, 0.0, 0.0),
+		&"ankle_r": Vector3(14.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(16.0, 0.0, -24.0),
 		&"elbow_l": Vector3(64.0, 0.0, 32.0),
 		&"shoulder_r": Vector3(24.0, 0.0, 18.0),
 		&"elbow_r": Vector3(34.0, 0.0, -14.0),
 	}
 	var sigh_drop: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 0.0, 0.0),
-		&"spine": Vector3(-28.0, 0.0, 0.0),
+		&"hips": Vector3(-3.0, -3.0, 0.0),
+		&"spine": Vector3(-28.0, 3.0, 0.0),
 		&"neck": Vector3(-14.0, 0.0, 0.0),
 		&"head": Vector3(-22.0, 0.0, 0.0),
-		&"hip_l": Vector3(36.0, 0.0, -9.0),
-		&"knee_l": Vector3(-60.0, 0.0, 0.0),
-		&"ankle_l": Vector3(24.0, 0.0, 0.0),
-		&"hip_r": Vector3(36.0, 0.0, 9.0),
-		&"knee_r": Vector3(-60.0, 0.0, 0.0),
-		&"ankle_r": Vector3(24.0, 0.0, 0.0),
+		&"hip_l": Vector3(38.0, 3.0, -9.0),
+		&"knee_l": Vector3(-62.0, 0.0, 0.0),
+		&"ankle_l": Vector3(24.0, 0.0, 3.0),
+		&"hip_r": Vector3(30.0, -4.0, 9.0),
+		&"knee_r": Vector3(-52.0, 0.0, 0.0),
+		&"ankle_r": Vector3(22.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(28.0, 0.0, -20.0),
 		&"elbow_l": Vector3(44.0, 0.0, 22.0),
 		&"shoulder_r": Vector3(28.0, 0.0, 20.0),
 		&"elbow_r": Vector3(44.0, 0.0, -22.0),
 	}
 	var slump_right: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 5.0, 3.0),
-		&"spine": Vector3(-23.0, 5.0, 4.0),
+		&"hips": Vector3(-2.0, 8.0, 4.0),
+		&"spine": Vector3(-23.0, -5.0, 4.0),
 		&"neck": Vector3(-10.0, 0.0, 0.0),
 		&"head": Vector3(-18.0, 14.0, -6.0),
-		&"hip_l": Vector3(24.0, 0.0, -8.0),
-		&"knee_l": Vector3(-42.0, 0.0, 0.0),
-		&"ankle_l": Vector3(18.0, 0.0, 0.0),
-		&"hip_r": Vector3(28.0, 0.0, 8.0),
-		&"knee_r": Vector3(-48.0, 0.0, 0.0),
-		&"ankle_r": Vector3(20.0, 0.0, 0.0),
+		&"hip_l": Vector3(20.0, 3.0, -8.0),
+		&"knee_l": Vector3(-36.0, 0.0, 0.0),
+		&"ankle_l": Vector3(16.0, 0.0, 3.0),
+		&"hip_r": Vector3(30.0, -4.0, 9.0),
+		&"knee_r": Vector3(-50.0, 0.0, 0.0),
+		&"ankle_r": Vector3(20.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(24.0, 0.0, -18.0),
 		&"elbow_l": Vector3(34.0, 0.0, 14.0),
 		&"shoulder_r": Vector3(16.0, 0.0, 24.0),
 		&"elbow_r": Vector3(64.0, 0.0, -32.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(-0.03, -0.11, 0.02), slump_left, Vector3(1.03, 0.95, 1.03)),
-		AnimKeyframeData.create(0.60, Vector3(0.0, -0.16, 0.03), sigh_drop, Vector3(1.05, 0.93, 1.05)),
-		AnimKeyframeData.create(1.20, Vector3(0.03, -0.12, 0.02), slump_right, Vector3(1.03, 0.95, 1.03)),
-		AnimKeyframeData.create(1.80, Vector3(-0.03, -0.11, 0.02), slump_left, Vector3(1.03, 0.95, 1.03)),
+		AnimKeyframeData.create(0.00, Vector3(-0.03, -0.11, 0.02), slump_left, Vector3(1.03, 0.95, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.60, Vector3(0.0, -0.16, 0.03), sigh_drop, Vector3(1.05, 0.93, 1.05), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(1.20, Vector3(0.03, -0.12, 0.02), slump_right, Vector3(1.03, 0.95, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(1.80, Vector3(-0.03, -0.11, 0.02), slump_left, Vector3(1.03, 0.95, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
 	]
 	return c
 
 
 static func _build_cutscene_gesture(clip_id: StringName) -> AnimClipData:
-	# Expressive conversational posture: forearm/hand talking beats, head nods, open palms, weight shift
+	# Expressive conversational posture with asymmetric weight shift, talking hand beats & crisp wrist articulation
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = clip_id
 	c.duration_sec = 2.00
 	c.looping = true
 	c.ball_mode = BallRig.MODE_NONE
+	c.kinematic_lag_scale = 0.85
+	c.gaze_weight = 0.70
 
 	var talk_idle: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -8.0, -2.0),
-		&"spine": Vector3(-4.0, 4.0, 2.0),
-		&"head": Vector3(2.0, 6.0, -4.0),
-		&"hip_l": Vector3(14.0, 0.0, -6.0),
-		&"knee_l": Vector3(-22.0, 0.0, 0.0),
-		&"hip_r": Vector3(8.0, 0.0, 6.0),
+		&"hips": Vector3(0.0, -12.0, -3.0),
+		&"spine": Vector3(-4.0, 10.0, 3.0),
+		&"head": Vector3(2.0, 4.0, -4.0),
+		&"hip_l": Vector3(18.0, 3.0, -6.0),
+		&"knee_l": Vector3(-28.0, 0.0, 0.0),
+		&"ankle_l": Vector3(10.0, 0.0, 3.0),
+		&"hip_r": Vector3(6.0, -4.0, 7.0),
 		&"knee_r": Vector3(-12.0, 0.0, 0.0),
+		&"ankle_r": Vector3(4.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(8.0, 0.0, -10.0),
 		&"elbow_l": Vector3(26.0, 0.0, 8.0),
 		&"shoulder_r": Vector3(26.0, 0.0, 22.0),
 		&"elbow_r": Vector3(86.0, 0.0, -16.0),
 	}
 	var beat_right: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 4.0, 2.0),
-		&"spine": Vector3(-7.0, 10.0, -2.0),
+		&"hips": Vector3(0.0, 6.0, 2.0),
+		&"spine": Vector3(-7.0, 8.0, -2.0),
 		&"head": Vector3(-12.0, -6.0, 3.0),
-		&"hip_l": Vector3(16.0, 0.0, -6.0),
-		&"knee_l": Vector3(-26.0, 0.0, 0.0),
-		&"hip_r": Vector3(10.0, 0.0, 6.0),
+		&"hip_l": Vector3(20.0, 3.0, -6.0),
+		&"knee_l": Vector3(-30.0, 0.0, 0.0),
+		&"ankle_l": Vector3(10.0, 0.0, 3.0),
+		&"hip_r": Vector3(10.0, -4.0, 7.0),
 		&"knee_r": Vector3(-16.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(48.0, 0.0, 32.0),
-		&"elbow_r": Vector3(56.0, 0.0, -26.0),
-		&"wrist_r": Vector3(24.0, 0.0, 0.0),
+		&"ankle_r": Vector3(6.0, 0.0, -3.0),
+		&"shoulder_r": Vector3(50.0, 0.0, 32.0),
+		&"elbow_r": Vector3(54.0, 0.0, -26.0),
+		&"wrist_r": Vector3(28.0, 0.0, 0.0),
 		&"shoulder_l": Vector3(18.0, 0.0, -18.0),
 		&"elbow_l": Vector3(58.0, 0.0, 12.0),
 	}
 	var open_palms: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 6.0, 3.0),
-		&"spine": Vector3(3.0, -6.0, 3.0),
+		&"hips": Vector3(0.0, 10.0, 3.0),
+		&"spine": Vector3(3.0, -10.0, 3.0),
 		&"head": Vector3(6.0, 8.0, -8.0),
-		&"hip_l": Vector3(10.0, 0.0, -7.0),
+		&"hip_l": Vector3(10.0, 2.0, -7.0),
 		&"knee_l": Vector3(-16.0, 0.0, 0.0),
-		&"hip_r": Vector3(14.0, 0.0, 7.0),
-		&"knee_r": Vector3(-22.0, 0.0, 0.0),
+		&"ankle_l": Vector3(6.0, 0.0, 3.0),
+		&"hip_r": Vector3(18.0, -3.0, 7.0),
+		&"knee_r": Vector3(-28.0, 0.0, 0.0),
+		&"ankle_r": Vector3(10.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(30.0, 0.0, -38.0),
 		&"elbow_l": Vector3(78.0, 0.0, -20.0),
 		&"shoulder_r": Vector3(32.0, 0.0, 38.0),
 		&"elbow_r": Vector3(76.0, 0.0, 20.0),
 	}
 	var beat_left: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -6.0, -2.0),
-		&"spine": Vector3(-6.0, -10.0, 2.0),
+		&"hips": Vector3(0.0, -10.0, -2.0),
+		&"spine": Vector3(-6.0, -8.0, 2.0),
 		&"head": Vector3(-10.0, 10.0, 0.0),
-		&"hip_l": Vector3(14.0, 0.0, -6.0),
-		&"knee_l": Vector3(-22.0, 0.0, 0.0),
-		&"hip_r": Vector3(12.0, 0.0, 6.0),
+		&"hip_l": Vector3(18.0, 3.0, -6.0),
+		&"knee_l": Vector3(-26.0, 0.0, 0.0),
+		&"ankle_l": Vector3(8.0, 0.0, 3.0),
+		&"hip_r": Vector3(10.0, -4.0, 7.0),
 		&"knee_r": Vector3(-18.0, 0.0, 0.0),
-		&"shoulder_l": Vector3(44.0, 0.0, -28.0),
-		&"elbow_l": Vector3(62.0, 0.0, 22.0),
-		&"wrist_l": Vector3(20.0, 0.0, 0.0),
+		&"ankle_r": Vector3(6.0, 0.0, -3.0),
+		&"shoulder_l": Vector3(46.0, 0.0, -28.0),
+		&"elbow_l": Vector3(60.0, 0.0, 22.0),
+		&"wrist_l": Vector3(24.0, 0.0, 0.0),
 		&"shoulder_r": Vector3(10.0, 0.0, 12.0),
 		&"elbow_r": Vector3(34.0, 0.0, -8.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(-0.04, -0.03, 0.0), talk_idle),
-		AnimKeyframeData.create(0.45, Vector3(0.02, -0.05, -0.02), beat_right, Vector3(1.02, 0.98, 1.02)),
-		AnimKeyframeData.create(0.95, Vector3(0.05, -0.02, 0.0), open_palms),
-		AnimKeyframeData.create(1.48, Vector3(-0.02, -0.04, -0.01), beat_left, Vector3(1.02, 0.98, 1.02)),
-		AnimKeyframeData.create(2.00, Vector3(-0.04, -0.03, 0.0), talk_idle),
+		AnimKeyframeData.create(0.00, Vector3(-0.04, -0.03, 0.0), talk_idle, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.45, Vector3(0.02, -0.05, -0.02), beat_right, Vector3(1.02, 0.98, 1.02), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.95, Vector3(0.05, -0.02, 0.0), open_palms, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(1.48, Vector3(-0.02, -0.04, -0.01), beat_left, Vector3(1.02, 0.98, 1.02), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(2.00, Vector3(-0.04, -0.03, 0.0), talk_idle, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
 	]
 	return c
 
@@ -1692,24 +2273,30 @@ static func _build_gesture_nod() -> AnimClipData:
 	c.duration_sec = 0.90
 	c.looping = true
 	c.ball_mode = BallRig.MODE_NONE
+	c.kinematic_lag_scale = 0.70
+	c.gaze_weight = 0.40
 	var up: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-3.0, 0.0, 0.0),
-		&"head": Vector3(8.0, 0.0, 0.0),
-		&"hip_l": Vector3(10.0, 0.0, -5.0),
-		&"knee_l": Vector3(-16.0, 0.0, 0.0),
-		&"hip_r": Vector3(8.0, 0.0, 5.0),
-		&"knee_r": Vector3(-14.0, 0.0, 0.0),
+		&"hips": Vector3(0.0, -10.0, -2.0),
+		&"spine": Vector3(-3.0, 8.0, 2.0),
+		&"head": Vector3(8.0, 2.0, 0.0),
+		&"hip_l": Vector3(14.0, 2.0, -6.0),
+		&"knee_l": Vector3(-22.0, 0.0, 0.0),
+		&"ankle_l": Vector3(8.0, 0.0, 3.0),
+		&"hip_r": Vector3(6.0, -4.0, 6.0),
+		&"knee_r": Vector3(-12.0, 0.0, 0.0),
+		&"ankle_r": Vector3(4.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(10.0, 0.0, -10.0),
 		&"elbow_l": Vector3(36.0, 0.0, 10.0),
-		&"shoulder_r": Vector3(10.0, 0.0, 10.0),
-		&"elbow_r": Vector3(36.0, 0.0, -10.0),
+		&"shoulder_r": Vector3(12.0, 0.0, 10.0),
+		&"elbow_r": Vector3(40.0, 0.0, -10.0),
 	}
 	var down: Dictionary[StringName, Vector3] = up.duplicate()
+	down[&"neck"] = Vector3(-6.0, 0.0, 0.0)
 	down[&"head"] = Vector3(-20.0, 0.0, 0.0)
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.02, 0.0), up),
-		AnimKeyframeData.create(0.35, Vector3(0.0, -0.03, 0.0), down),
-		AnimKeyframeData.create(0.90, Vector3(0.0, -0.02, 0.0), up),
+		AnimKeyframeData.create(0.00, Vector3(0.0, -0.02, 0.0), up, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.32, Vector3(0.0, -0.03, 0.0), down, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.90, Vector3(0.0, -0.02, 0.0), up, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
 	]
 	return c
 
@@ -1720,31 +2307,43 @@ static func _build_gesture_shrug() -> AnimClipData:
 	c.duration_sec = 1.10
 	c.looping = true
 	c.ball_mode = BallRig.MODE_NONE
+	c.kinematic_lag_scale = 0.75
+	c.gaze_weight = 0.50
 	var rest: Dictionary[StringName, Vector3] = {
-		&"hip_l": Vector3(10.0, 0.0, -5.0),
-		&"knee_l": Vector3(-16.0, 0.0, 0.0),
-		&"hip_r": Vector3(10.0, 0.0, 5.0),
-		&"knee_r": Vector3(-16.0, 0.0, 0.0),
+		&"hips": Vector3(0.0, -10.0, -2.0),
+		&"spine": Vector3(-2.0, 8.0, 2.0),
+		&"hip_l": Vector3(14.0, 2.0, -6.0),
+		&"knee_l": Vector3(-22.0, 0.0, 0.0),
+		&"ankle_l": Vector3(8.0, 0.0, 3.0),
+		&"hip_r": Vector3(6.0, -4.0, 6.0),
+		&"knee_r": Vector3(-12.0, 0.0, 0.0),
+		&"ankle_r": Vector3(4.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(12.0, 0.0, -12.0),
 		&"elbow_l": Vector3(40.0, 0.0, 8.0),
 		&"shoulder_r": Vector3(12.0, 0.0, 12.0),
 		&"elbow_r": Vector3(40.0, 0.0, -8.0),
 	}
 	var shrug: Dictionary[StringName, Vector3] = {
-		&"head": Vector3(4.0, 0.0, 12.0),
-		&"hip_l": Vector3(12.0, 0.0, -6.0),
+		&"hips": Vector3(0.0, 6.0, 2.0),
+		&"spine": Vector3(2.0, -6.0, -2.0),
+		&"head": Vector3(4.0, 0.0, 14.0),
+		&"hip_l": Vector3(12.0, 2.0, -6.0),
 		&"knee_l": Vector3(-18.0, 0.0, 0.0),
-		&"hip_r": Vector3(12.0, 0.0, 6.0),
-		&"knee_r": Vector3(-18.0, 0.0, 0.0),
+		&"ankle_l": Vector3(6.0, 0.0, 3.0),
+		&"hip_r": Vector3(14.0, -3.0, 6.0),
+		&"knee_r": Vector3(-22.0, 0.0, 0.0),
+		&"ankle_r": Vector3(8.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(42.0, 0.0, -46.0),
 		&"elbow_l": Vector3(84.0, 0.0, -18.0),
+		&"wrist_l": Vector3(18.0, 0.0, 0.0),
 		&"shoulder_r": Vector3(42.0, 0.0, 46.0),
 		&"elbow_r": Vector3(84.0, 0.0, 18.0),
+		&"wrist_r": Vector3(18.0, 0.0, 0.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.02, 0.0), rest),
-		AnimKeyframeData.create(0.45, Vector3(0.0, -0.04, 0.0), shrug, Vector3(1.03, 0.97, 1.03)),
-		AnimKeyframeData.create(1.10, Vector3(0.0, -0.02, 0.0), rest),
+		AnimKeyframeData.create(0.00, Vector3(0.0, -0.02, 0.0), rest, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.42, Vector3(0.0, -0.04, 0.0), shrug, Vector3(1.03, 0.97, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(1.10, Vector3(0.0, -0.02, 0.0), rest, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
 	]
 	return c
 
@@ -1755,177 +2354,220 @@ static func _build_gesture_point() -> AnimClipData:
 	c.duration_sec = 1.00
 	c.looping = true
 	c.ball_mode = BallRig.MODE_NONE
+	c.kinematic_lag_scale = 0.85
+	c.gaze_weight = 0.70
 	var rest: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-4.0, -6.0, 0.0),
-		&"hip_l": Vector3(10.0, 0.0, -5.0),
-		&"knee_l": Vector3(-16.0, 0.0, 0.0),
-		&"hip_r": Vector3(8.0, 0.0, 5.0),
-		&"knee_r": Vector3(-14.0, 0.0, 0.0),
+		&"hips": Vector3(0.0, -10.0, 0.0),
+		&"spine": Vector3(-4.0, 6.0, 0.0),
+		&"hip_l": Vector3(14.0, 2.0, -6.0),
+		&"knee_l": Vector3(-22.0, 0.0, 0.0),
+		&"ankle_l": Vector3(8.0, 0.0, 3.0),
+		&"hip_r": Vector3(6.0, -4.0, 6.0),
+		&"knee_r": Vector3(-12.0, 0.0, 0.0),
+		&"ankle_r": Vector3(4.0, 0.0, -3.0),
 		&"shoulder_r": Vector3(18.0, 0.0, 10.0),
 		&"elbow_r": Vector3(46.0, 0.0, -8.0),
 	}
 	var point: Dictionary[StringName, Vector3] = {
-		&"spine": Vector3(-8.0, 12.0, 0.0),
-		&"head": Vector3(4.0, -10.0, 0.0),
-		&"hip_l": Vector3(14.0, 0.0, -5.0),
-		&"knee_l": Vector3(-20.0, 0.0, 0.0),
-		&"hip_r": Vector3(8.0, 0.0, 5.0),
+		&"hips": Vector3(0.0, -14.0, 0.0),
+		&"spine": Vector3(-8.0, 18.0, 0.0),
+		&"head": Vector3(4.0, -8.0, 0.0),
+		&"hip_l": Vector3(20.0, 2.0, -6.0),
+		&"knee_l": Vector3(-28.0, 0.0, 0.0),
+		&"ankle_l": Vector3(10.0, 0.0, 3.0),
+		&"hip_r": Vector3(6.0, -4.0, 6.0),
 		&"knee_r": Vector3(-14.0, 0.0, 0.0),
-		&"shoulder_r": Vector3(92.0, 0.0, 6.0),
-		&"elbow_r": Vector3(8.0, 0.0, 0.0),
+		&"ankle_r": Vector3(-6.0, 0.0, -3.0),
+		&"shoulder_r": Vector3(94.0, 0.0, 6.0),
+		&"elbow_r": Vector3(6.0, 0.0, 0.0),
+		&"wrist_r": Vector3(-8.0, 0.0, 0.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.02, 0.0), rest),
-		AnimKeyframeData.create(0.40, Vector3(0.0, -0.02, -0.04), point),
-		AnimKeyframeData.create(1.00, Vector3(0.0, -0.02, 0.0), rest),
+		AnimKeyframeData.create(0.00, Vector3(0.0, -0.02, 0.0), rest, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.38, Vector3(0.0, -0.02, -0.04), point, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(1.00, Vector3(0.0, -0.02, 0.0), rest, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
 	]
 	return c
 
 
 static func _build_def_slide(is_left: bool) -> AnimClipData:
-	# Low athletic lateral defensive shuffle (wide hips, active mirror hands, crisp push-off & gather)
+	# Low staggered defensive shuffle with outside-foot push-off ankle articulation & contra-body chest lock
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"def_slide_l" if is_left else &"def_slide_r"
 	c.duration_sec = 0.56
 	c.looping = true
 	c.ball_mode = BallRig.MODE_NONE
 	c.reference_speed_mps = LOCO_DEF_SLIDE_REF_MPS
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.85
 	var s: float = -1.0 if is_left else 1.0
 
 	var wide_push: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, s * -6.0, s * 5.0),
-		&"spine": Vector3(-20.0, s * 8.0, s * 4.0),
-		&"head": Vector3(16.0, s * -6.0, s * -3.0),
-		&"hip_l": Vector3(44.0, 0.0, -28.0 if is_left else -16.0),
-		&"knee_l": Vector3(-72.0, 0.0, 0.0),
-		&"ankle_l": Vector3(26.0, 0.0, 10.0),
-		&"hip_r": Vector3(44.0, 0.0, 16.0 if is_left else 28.0),
-		&"knee_r": Vector3(-72.0, 0.0, 0.0),
-		&"ankle_r": Vector3(26.0, 0.0, -10.0),
-		&"shoulder_l": Vector3(32.0, 0.0, -48.0),
-		&"elbow_l": Vector3(54.0, 0.0, 14.0),
-		&"shoulder_r": Vector3(32.0, 0.0, 48.0),
-		&"elbow_r": Vector3(54.0, 0.0, -14.0),
+		&"hips": Vector3(-4.0, s * -12.0, s * 6.0),
+		&"spine": Vector3(-21.0, s * 14.0, s * 4.0),
+		&"head": Vector3(17.0, s * -6.0, s * -3.0),
+		&"hip_l": Vector3(48.0 if is_left else 36.0, 4.0, -30.0 if is_left else -16.0),
+		&"knee_l": Vector3(-76.0 if is_left else -58.0, 0.0, 0.0),
+		&"ankle_l": Vector3(28.0 if is_left else 6.0, 0.0, 12.0), # Inside catches flat, outside pushes off ball of foot!
+		&"hip_r": Vector3(36.0 if is_left else 48.0, -4.0, 16.0 if is_left else 30.0),
+		&"knee_r": Vector3(-58.0 if is_left else -76.0, 0.0, 0.0),
+		&"ankle_r": Vector3(6.0 if is_left else 28.0, 0.0, -12.0),
+		&"shoulder_l": Vector3(36.0 if is_left else 24.0, 0.0, -48.0),
+		&"elbow_l": Vector3(50.0, 0.0, 14.0),
+		&"shoulder_r": Vector3(24.0 if is_left else 36.0, 0.0, 48.0),
+		&"elbow_r": Vector3(50.0, 0.0, -14.0),
 	}
 	var gather_step: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, s * -3.0, s * 2.0),
-		&"spine": Vector3(-18.0, s * 4.0, s * 2.0),
+		&"hips": Vector3(-3.0, s * -7.0, s * 2.0),
+		&"spine": Vector3(-18.0, s * 9.0, s * 2.0),
 		&"head": Vector3(14.0, s * -3.0, 0.0),
-		&"hip_l": Vector3(38.0, 0.0, -11.0),
-		&"knee_l": Vector3(-62.0, 0.0, 0.0),
+		&"hip_l": Vector3(40.0, 2.0, -11.0),
+		&"knee_l": Vector3(-64.0, 0.0, 0.0),
 		&"ankle_l": Vector3(24.0, 0.0, 5.0),
-		&"hip_r": Vector3(38.0, 0.0, 11.0),
-		&"knee_r": Vector3(-62.0, 0.0, 0.0),
-		&"ankle_r": Vector3(24.0, 0.0, -5.0),
+		&"hip_r": Vector3(36.0, -2.0, 11.0),
+		&"knee_r": Vector3(-60.0, 0.0, 0.0),
+		&"ankle_r": Vector3(22.0, 0.0, -5.0),
 		&"shoulder_l": Vector3(28.0, 0.0, -40.0),
 		&"elbow_l": Vector3(62.0, 0.0, 14.0),
 		&"shoulder_r": Vector3(28.0, 0.0, 40.0),
 		&"elbow_r": Vector3(62.0, 0.0, -14.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(s * 0.06, -0.17, 0.0), wide_push, Vector3(1.04, 0.95, 1.04)),
-		AnimKeyframeData.create(0.28, Vector3(0.0, -0.12, 0.0), gather_step, Vector3(1.01, 0.99, 1.01)),
-		AnimKeyframeData.create(0.56, Vector3(s * 0.06, -0.17, 0.0), wide_push, Vector3(1.04, 0.95, 1.04)),
+		AnimKeyframeData.create(0.00, Vector3(s * 0.07, -0.17, 0.0), wide_push, Vector3(1.04, 0.95, 1.04), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.28, Vector3(0.0, -0.12, 0.0), gather_step, Vector3(1.01, 0.99, 1.01), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(0.56, Vector3(s * 0.07, -0.17, 0.0), wide_push, Vector3(1.04, 0.95, 1.04), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
 	]
 	return c
 
 
 static func _build_builder_idle() -> AnimClipData:
-	# Living Salem Ave driveway Builder idle (6.40s): relaxed weight shifts, subtle chest breathing,
-	# basketball cradled casually on hip -> two lazy concrete bounces -> casual spin-tuck back to hip.
+	# Loose, confident street-2K Salem Ave driveway rhythm (6.40s):
+	# 0.00..1.75s: Staggered hip-cradle swagger, subtle knee bounce, relaxed shoulder roll
+	# 1.75..2.50s: Smooth drop off hip into a quick low cross-pocket pound & shoulder drop
+	# 2.50..4.35s: Pocket-rhythm driveway dribbles (fast push-down -> crisp bounce -> waist float!)
+	# 4.35..5.25s: Casual flick spin-tuck back onto hip with confident swagger settle
+	# 5.25..6.40s: Easy weight-shift back to loop start
 	var c: AnimClipData = AnimClipData.new()
 	c.clip_id = &"builder_idle"
 	c.duration_sec = 6.40
 	c.looping = true
 	c.ball_mode = BallRig.MODE_BUILDER_IDLE
+	c.kinematic_lag_scale = 0.85
+	c.gaze_weight = 0.78
 
-	var shift_l: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -7.0, -2.5),
-		&"spine": Vector3(-3.0, 5.0, 2.5),
-		&"head": Vector3(2.0, 4.0, -2.0),
-		&"hip_l": Vector3(9.0, 0.0, -6.0),
-		&"knee_l": Vector3(-15.0, 0.0, 0.0),
-		&"ankle_l": Vector3(6.0, 0.0, 3.0),
-		&"hip_r": Vector3(13.0, 0.0, 8.0),
-		&"knee_r": Vector3(-22.0, 0.0, 0.0),
-		&"ankle_r": Vector3(9.0, 0.0, -4.0),
-		&"shoulder_l": Vector3(6.0, 0.0, -8.0),
-		&"elbow_l": Vector3(18.0, 0.0, 6.0),
-		&"shoulder_r": Vector3(14.0, 0.0, 18.0),
-		&"elbow_r": Vector3(46.0, 0.0, -14.0),
+	var swagger_l: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-1.0, -13.0, -3.5),
+		&"spine": Vector3(-3.0, 11.0, 3.5),
+		&"neck": Vector3(2.0, 2.0, -1.0),
+		&"head": Vector3(2.0, 4.0, -2.5),
+		&"hip_l": Vector3(16.0, 4.0, -7.0),   # Staggered forward-left casual stance!
+		&"knee_l": Vector3(-24.0, 0.0, 0.0),
+		&"ankle_l": Vector3(8.0, 0.0, 3.0),
+		&"hip_r": Vector3(8.0, -5.0, 8.0),    # Trail foot relaxed & gently poised on ball of foot
+		&"knee_r": Vector3(-20.0, 0.0, 0.0),
+		&"ankle_r": Vector3(6.0, 0.0, -4.0),
+		&"shoulder_l": Vector3(5.0, 0.0, -9.0),
+		&"elbow_l": Vector3(20.0, 0.0, 6.0),
+		&"wrist_l": Vector3(6.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(14.0, 0.0, 16.0),
+		&"elbow_r": Vector3(46.0, 0.0, -12.0),
+		&"wrist_r": Vector3(-6.0, 0.0, 0.0),
 	}
-	var shift_r: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 5.0, 2.5),
-		&"spine": Vector3(-2.0, -4.0, -2.5),
-		&"head": Vector3(3.0, -6.0, 2.0),
-		&"hip_l": Vector3(13.0, 0.0, -8.0),
-		&"knee_l": Vector3(-22.0, 0.0, 0.0),
-		&"ankle_l": Vector3(9.0, 0.0, 4.0),
-		&"hip_r": Vector3(8.0, 0.0, 6.0),
-		&"knee_r": Vector3(-14.0, 0.0, 0.0),
+	var swagger_r: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-2.0, 7.0, 3.5),
+		&"spine": Vector3(-1.5, -8.0, -3.5),
+		&"neck": Vector3(2.0, -2.0, 1.0),
+		&"head": Vector3(3.0, -5.0, 2.5),
+		&"hip_l": Vector3(20.0, 4.0, -8.0),
+		&"knee_l": Vector3(-30.0, 0.0, 0.0),
+		&"ankle_l": Vector3(11.0, 0.0, 4.0),
+		&"hip_r": Vector3(10.0, -5.0, 7.0),
+		&"knee_r": Vector3(-18.0, 0.0, 0.0),
 		&"ankle_r": Vector3(6.0, 0.0, -3.0),
-		&"shoulder_l": Vector3(9.0, 0.0, -10.0),
-		&"elbow_l": Vector3(22.0, 0.0, 8.0),
-		&"shoulder_r": Vector3(16.0, 0.0, 16.0),
-		&"elbow_r": Vector3(44.0, 0.0, -12.0),
+		&"shoulder_l": Vector3(10.0, 0.0, -12.0),
+		&"elbow_l": Vector3(26.0, 0.0, 8.0),
+		&"wrist_l": Vector3(8.0, 0.0, 0.0),
+		&"shoulder_r": Vector3(16.0, 0.0, 15.0),
+		&"elbow_r": Vector3(44.0, 0.0, -10.0),
+		&"wrist_r": Vector3(-8.0, 0.0, 0.0),
 	}
-	var bounce_down: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -10.0, 1.5),
-		&"spine": Vector3(-13.0, 7.0, 2.0),
-		&"head": Vector3(9.0, -2.0, 0.0),
-		&"hip_l": Vector3(24.0, 0.0, -9.0),
-		&"knee_l": Vector3(-42.0, 0.0, 0.0),
-		&"ankle_l": Vector3(18.0, 0.0, 4.0),
-		&"hip_r": Vector3(20.0, 0.0, 9.0),
-		&"knee_r": Vector3(-36.0, 0.0, 0.0),
-		&"ankle_r": Vector3(16.0, 0.0, -4.0),
+	var pocket_float: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-3.0, -14.0, -2.5),
+		&"spine": Vector3(-10.0, 14.0, 3.0),
+		&"head": Vector3(7.0, -2.0, 0.0),
+		&"hip_l": Vector3(26.0, 4.0, -9.0),
+		&"knee_l": Vector3(-40.0, 0.0, 0.0),
+		&"ankle_l": Vector3(14.0, 0.0, 4.0),
+		&"hip_r": Vector3(16.0, -5.0, 9.0),
+		&"knee_r": Vector3(-34.0, 0.0, 0.0),
+		&"ankle_r": Vector3(12.0, 0.0, -4.0),
 		&"shoulder_l": Vector3(16.0, 0.0, -16.0),
-		&"elbow_l": Vector3(44.0, 0.0, 10.0),
-		&"shoulder_r": Vector3(34.0, 0.0, 16.0),
-		&"elbow_r": Vector3(38.0, 0.0, -10.0),
-	}
-	var bounce_up: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -7.0, 0.0),
-		&"spine": Vector3(-8.0, 5.0, 1.0),
-		&"head": Vector3(6.0, -1.0, 0.0),
-		&"hip_l": Vector3(16.0, 0.0, -8.0),
-		&"knee_l": Vector3(-28.0, 0.0, 0.0),
-		&"ankle_l": Vector3(12.0, 0.0, 4.0),
-		&"hip_r": Vector3(14.0, 0.0, 8.0),
-		&"knee_r": Vector3(-24.0, 0.0, 0.0),
-		&"ankle_r": Vector3(10.0, 0.0, -4.0),
-		&"shoulder_l": Vector3(14.0, 0.0, -14.0),
-		&"elbow_l": Vector3(38.0, 0.0, 10.0),
+		&"elbow_l": Vector3(44.0, 0.0, 12.0),
 		&"shoulder_r": Vector3(26.0, 0.0, 18.0),
-		&"elbow_r": Vector3(58.0, 0.0, -12.0),
+		&"elbow_r": Vector3(62.0, 0.0, -12.0),
+		&"wrist_r": Vector3(14.0, 0.0, 0.0),
+	}
+	var pound_dip: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-5.0, -17.0, 3.0),
+		&"spine": Vector3(-18.0, 18.0, 5.5),
+		&"head": Vector3(12.0, -4.0, -2.0),
+		&"hip_l": Vector3(36.0, 4.0, -11.0),
+		&"knee_l": Vector3(-56.0, 0.0, 0.0),
+		&"ankle_l": Vector3(22.0, 0.0, 5.0),
+		&"hip_r": Vector3(22.0, -5.0, 11.0),
+		&"knee_r": Vector3(-44.0, 0.0, 0.0),
+		&"ankle_r": Vector3(12.0, 0.0, -5.0),
+		&"shoulder_l": Vector3(22.0, 0.0, -24.0),
+		&"elbow_l": Vector3(58.0, 0.0, 14.0),
+		&"shoulder_r": Vector3(42.0, 0.0, 14.0),
+		&"elbow_r": Vector3(30.0, 0.0, -10.0),
+		&"wrist_r": Vector3(-38.0, 0.0, 0.0),
+	}
+	var cross_dip: Dictionary[StringName, Vector3] = {
+		&"hips": Vector3(-5.0, 12.0, -4.5),
+		&"spine": Vector3(-17.0, -15.0, -6.0),
+		&"head": Vector3(11.0, 6.0, 2.5),
+		&"hip_l": Vector3(30.0, 4.0, -13.0),
+		&"knee_l": Vector3(-50.0, 0.0, 0.0),
+		&"ankle_l": Vector3(20.0, 0.0, 6.0),
+		&"hip_r": Vector3(34.0, -4.0, 12.0),
+		&"knee_r": Vector3(-54.0, 0.0, 0.0),
+		&"ankle_r": Vector3(20.0, 0.0, -6.0),
+		&"shoulder_l": Vector3(32.0, 0.0, -16.0),
+		&"elbow_l": Vector3(56.0, 0.0, 18.0),
+		&"shoulder_r": Vector3(36.0, 0.0, 10.0),
+		&"elbow_r": Vector3(44.0, 0.0, -18.0),
+		&"wrist_r": Vector3(-32.0, 0.0, -12.0),
 	}
 	var spin_tuck: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 4.0, -1.5),
-		&"spine": Vector3(2.0, -6.0, 2.0),
-		&"head": Vector3(4.0, 6.0, -3.0),
-		&"hip_l": Vector3(11.0, 0.0, -7.0),
-		&"knee_l": Vector3(-18.0, 0.0, 0.0),
-		&"ankle_l": Vector3(7.0, 0.0, 3.0),
-		&"hip_r": Vector3(12.0, 0.0, 7.0),
-		&"knee_r": Vector3(-20.0, 0.0, 0.0),
-		&"ankle_r": Vector3(8.0, 0.0, -3.0),
-		&"shoulder_l": Vector3(10.0, 0.0, -12.0),
-		&"elbow_l": Vector3(28.0, 0.0, 8.0),
+		&"hips": Vector3(0.0, 6.0, -2.0),
+		&"spine": Vector3(2.5, -8.0, 2.5),
+		&"head": Vector3(4.0, 6.0, -3.5),
+		&"hip_l": Vector3(16.0, 4.0, -7.0),
+		&"knee_l": Vector3(-24.0, 0.0, 0.0),
+		&"ankle_l": Vector3(9.0, 0.0, 3.0),
+		&"hip_r": Vector3(10.0, -4.0, 8.0),
+		&"knee_r": Vector3(-18.0, 0.0, 0.0),
+		&"ankle_r": Vector3(5.0, 0.0, -3.0),
+		&"shoulder_l": Vector3(12.0, 0.0, -14.0),
+		&"elbow_l": Vector3(32.0, 0.0, 8.0),
 		&"shoulder_r": Vector3(22.0, 0.0, 22.0),
-		&"elbow_r": Vector3(64.0, 0.0, -16.0),
+		&"elbow_r": Vector3(66.0, 0.0, -16.0),
+		&"wrist_r": Vector3(16.0, 0.0, 0.0),
 	}
 
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(-0.025, -0.024, 0.0), shift_l, Vector3.ONE, Vector3(1.00, 1.00, 1.00)),
-		AnimKeyframeData.create(1.15, Vector3(0.028, -0.022, 0.0), shift_r, Vector3.ONE, Vector3(1.016, 1.012, 1.016)),
-		AnimKeyframeData.create(2.20, Vector3(-0.015, -0.028, 0.0), shift_l, Vector3.ONE, Vector3(1.00, 0.996, 1.00)),
-		AnimKeyframeData.create(2.70, Vector3(0.0, -0.055, -0.01), bounce_up, Vector3(1.01, 0.99, 1.01)),
-		AnimKeyframeData.create(3.16, Vector3(0.01, -0.088, -0.02), bounce_down, Vector3(1.025, 0.97, 1.025)),
-		AnimKeyframeData.create(3.64, Vector3(0.0, -0.050, -0.01), bounce_up, Vector3(1.01, 0.99, 1.01)),
-		AnimKeyframeData.create(4.12, Vector3(0.01, -0.086, -0.02), bounce_down, Vector3(1.025, 0.97, 1.025)),
-		AnimKeyframeData.create(4.95, Vector3(0.02, -0.026, 0.0), spin_tuck, Vector3(0.99, 1.015, 0.99), Vector3(1.015, 1.01, 1.015)),
-		AnimKeyframeData.create(5.75, Vector3(0.012, -0.024, 0.0), shift_r, Vector3.ONE, Vector3(1.012, 1.008, 1.012)),
-		AnimKeyframeData.create(6.40, Vector3(-0.025, -0.024, 0.0), shift_l, Vector3.ONE, Vector3(1.00, 1.00, 1.00)),
+		AnimKeyframeData.create(0.00, Vector3(-0.025, -0.028, 0.0), swagger_l, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(1.05, Vector3(0.028, -0.024, 0.0), swagger_r, Vector3.ONE, Vector3(1.016, 1.012, 1.016), Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(1.90, Vector3(-0.015, -0.032, 0.0), swagger_l, Vector3.ONE, Vector3(1.00, 0.996, 1.00), Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(2.45, Vector3(0.015, -0.062, -0.01), pocket_float, Vector3(1.01, 0.99, 1.01), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(2.90, Vector3(-0.025, -0.105, -0.03), pound_dip, Vector3(1.03, 0.96, 1.03), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(3.38, Vector3(0.025, -0.060, -0.01), pocket_float, Vector3(1.00, 1.00, 1.00), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.HANG_APEX),
+		AnimKeyframeData.create(3.84, Vector3(-0.045, -0.112, -0.03), cross_dip, Vector3(1.04, 0.95, 1.04), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(4.35, Vector3(0.020, -0.056, -0.01), pocket_float, Vector3(1.00, 1.00, 1.00), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(5.05, Vector3(0.022, -0.026, 0.0), spin_tuck, Vector3(0.99, 1.015, 0.99), Vector3(1.015, 1.01, 1.015), Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(5.75, Vector3(0.014, -0.024, 0.0), swagger_r, Vector3.ONE, Vector3(1.01, 1.006, 1.01), Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
+		AnimKeyframeData.create(6.40, Vector3(-0.025, -0.028, 0.0), swagger_l, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
 	]
 	return c
 
@@ -1937,34 +2579,38 @@ static func _build_react_hair_nod() -> AnimClipData:
 	c.duration_sec = 0.78
 	c.looping = false
 	c.ball_mode = BallRig.MODE_HIP_HOLD
+	c.kinematic_lag_scale = 0.85
+	c.gaze_weight = 0.25
 
 	var base_p: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -6.0, 0.0),
-		&"spine": Vector3(-2.0, 4.0, 0.0),
+		&"hips": Vector3(0.0, -11.0, -2.0),
+		&"spine": Vector3(-2.0, 9.0, 2.0),
 		&"head": Vector3(2.0, 4.0, 0.0),
-		&"hip_l": Vector3(10.0, 0.0, -6.0),
-		&"knee_l": Vector3(-16.0, 0.0, 0.0),
-		&"ankle_l": Vector3(6.0, 0.0, 3.0),
-		&"hip_r": Vector3(10.0, 0.0, 6.0),
+		&"hip_l": Vector3(16.0, 3.0, -7.0),
+		&"knee_l": Vector3(-24.0, 0.0, 0.0),
+		&"ankle_l": Vector3(9.0, 0.0, 3.0),
+		&"hip_r": Vector3(8.0, -4.0, 7.0),
 		&"knee_r": Vector3(-16.0, 0.0, 0.0),
-		&"ankle_r": Vector3(6.0, 0.0, -3.0),
+		&"ankle_r": Vector3(4.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(8.0, 0.0, -10.0),
 		&"elbow_l": Vector3(22.0, 0.0, 8.0),
 		&"shoulder_r": Vector3(15.0, 0.0, 16.0),
 		&"elbow_r": Vector3(44.0, 0.0, -12.0),
 	}
 	var chin_up: Dictionary[StringName, Vector3] = base_p.duplicate()
-	chin_up[&"spine"] = Vector3(5.0, -8.0, 2.0)
+	chin_up[&"spine"] = Vector3(5.0, -8.0, 3.0)
+	chin_up[&"neck"] = Vector3(5.0, 4.0, 0.0)
 	chin_up[&"head"] = Vector3(16.0, 14.0, -5.0)
 	var nod_down: Dictionary[StringName, Vector3] = base_p.duplicate()
-	nod_down[&"spine"] = Vector3(-4.0, 6.0, -1.0)
+	nod_down[&"spine"] = Vector3(-4.0, 8.0, -1.0)
+	nod_down[&"neck"] = Vector3(-6.0, -3.0, 0.0)
 	nod_down[&"head"] = Vector3(-16.0, -8.0, 3.0)
 
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.025, 0.0), base_p),
-		AnimKeyframeData.create(0.22, Vector3(0.01, -0.015, 0.0), chin_up, Vector3(0.99, 1.015, 0.99)),
-		AnimKeyframeData.create(0.48, Vector3(0.0, -0.032, 0.0), nod_down, Vector3(1.01, 0.99, 1.01)),
-		AnimKeyframeData.create(0.78, Vector3(0.0, -0.025, 0.0), base_p),
+		AnimKeyframeData.create(0.00, Vector3(0.0, -0.025, 0.0), base_p, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.LINEAR),
+		AnimKeyframeData.create(0.20, Vector3(0.015, -0.015, 0.0), chin_up, Vector3(0.99, 1.015, 0.99), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.46, Vector3(-0.01, -0.036, 0.0), nod_down, Vector3(1.01, 0.99, 1.01), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(0.78, Vector3(0.0, -0.025, 0.0), base_p, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
 	]
 	return c
 
@@ -1976,57 +2622,61 @@ static func _build_react_dribble_pop() -> AnimClipData:
 	c.duration_sec = 0.86
 	c.looping = false
 	c.ball_mode = BallRig.MODE_DRIBBLE_POP
+	c.kinematic_lag_scale = 1.0
+	c.gaze_weight = 0.80
 
 	var ready_p: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -8.0, 0.0),
-		&"spine": Vector3(-5.0, 6.0, 0.0),
+		&"hips": Vector3(-2.0, -12.0, 0.0),
+		&"spine": Vector3(-6.0, 11.0, 0.0),
 		&"head": Vector3(4.0, -4.0, 0.0),
-		&"hip_l": Vector3(14.0, 0.0, -7.0),
-		&"knee_l": Vector3(-24.0, 0.0, 0.0),
+		&"hip_l": Vector3(18.0, 3.0, -7.0),
+		&"knee_l": Vector3(-28.0, 0.0, 0.0),
 		&"ankle_l": Vector3(10.0, 0.0, 3.0),
-		&"hip_r": Vector3(12.0, 0.0, 7.0),
-		&"knee_r": Vector3(-20.0, 0.0, 0.0),
-		&"ankle_r": Vector3(8.0, 0.0, -3.0),
+		&"hip_r": Vector3(10.0, -4.0, 7.0),
+		&"knee_r": Vector3(-18.0, 0.0, 0.0),
+		&"ankle_r": Vector3(6.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(12.0, 0.0, -14.0),
 		&"elbow_l": Vector3(34.0, 0.0, 10.0),
 		&"shoulder_r": Vector3(22.0, 0.0, 16.0),
 		&"elbow_r": Vector3(52.0, 0.0, -12.0),
 	}
 	var pound_low: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -14.0, 3.0),
-		&"spine": Vector3(-20.0, 12.0, 4.0),
-		&"head": Vector3(15.0, -8.0, 0.0),
-		&"hip_l": Vector3(36.0, 0.0, -12.0),
-		&"knee_l": Vector3(-62.0, 0.0, 0.0),
+		&"hips": Vector3(-5.0, -18.0, 3.5),
+		&"spine": Vector3(-21.0, 18.0, 4.5),
+		&"head": Vector3(15.0, -6.0, 0.0),
+		&"hip_l": Vector3(40.0, 3.0, -12.0),
+		&"knee_l": Vector3(-66.0, 0.0, 0.0),
 		&"ankle_l": Vector3(26.0, 0.0, 5.0),
-		&"hip_r": Vector3(32.0, 0.0, 12.0),
-		&"knee_r": Vector3(-54.0, 0.0, 0.0),
-		&"ankle_r": Vector3(22.0, 0.0, -5.0),
+		&"hip_r": Vector3(28.0, -4.0, 12.0),
+		&"knee_r": Vector3(-52.0, 0.0, 0.0),
+		&"ankle_r": Vector3(20.0, 0.0, -5.0),
 		&"shoulder_l": Vector3(26.0, 0.0, -28.0),
 		&"elbow_l": Vector3(68.0, 0.0, 14.0),
-		&"shoulder_r": Vector3(44.0, 0.0, 16.0),
-		&"elbow_r": Vector3(28.0, 0.0, -10.0),
+		&"shoulder_r": Vector3(46.0, 0.0, 16.0),
+		&"elbow_r": Vector3(26.0, 0.0, -10.0),
+		&"wrist_r": Vector3(-44.0, 0.0, 0.0),
 	}
 	var pop_catch: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 4.0, -2.0),
-		&"spine": Vector3(4.0, -6.0, -2.0),
+		&"hips": Vector3(0.0, 6.0, -2.5),
+		&"spine": Vector3(4.0, -8.0, -2.0),
 		&"head": Vector3(-3.0, 6.0, 2.0),
-		&"hip_l": Vector3(12.0, 0.0, -7.0),
-		&"knee_l": Vector3(-18.0, 0.0, 0.0),
-		&"ankle_l": Vector3(6.0, 0.0, 3.0),
-		&"hip_r": Vector3(12.0, 0.0, 7.0),
-		&"knee_r": Vector3(-18.0, 0.0, 0.0),
-		&"ankle_r": Vector3(6.0, 0.0, -3.0),
+		&"hip_l": Vector3(16.0, 3.0, -7.0),
+		&"knee_l": Vector3(-22.0, 0.0, 0.0),
+		&"ankle_l": Vector3(7.0, 0.0, 3.0),
+		&"hip_r": Vector3(10.0, -4.0, 7.0),
+		&"knee_r": Vector3(-16.0, 0.0, 0.0),
+		&"ankle_r": Vector3(5.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(14.0, 0.0, -16.0),
 		&"elbow_l": Vector3(40.0, 0.0, 10.0),
 		&"shoulder_r": Vector3(20.0, 0.0, 20.0),
-		&"elbow_r": Vector3(60.0, 0.0, -14.0),
+		&"elbow_r": Vector3(62.0, 0.0, -14.0),
+		&"wrist_r": Vector3(16.0, 0.0, 0.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.03, 0.0), ready_p),
-		AnimKeyframeData.create(0.32, Vector3(0.02, -0.14, -0.04), pound_low, Vector3(1.05, 0.94, 1.05)),
-		AnimKeyframeData.create(0.62, Vector3(-0.01, -0.01, 0.0), pop_catch, Vector3(0.98, 1.03, 0.98)),
-		AnimKeyframeData.create(0.86, Vector3(0.0, -0.03, 0.0), ready_p),
+		AnimKeyframeData.create(0.00, Vector3(0.0, -0.03, 0.0), ready_p, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.LINEAR),
+		AnimKeyframeData.create(0.30, Vector3(0.02, -0.14, -0.04), pound_low, Vector3(1.05, 0.94, 1.05), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.60, Vector3(-0.01, -0.01, 0.0), pop_catch, Vector3(0.98, 1.03, 0.98), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(0.86, Vector3(0.0, -0.03, 0.0), ready_p, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
 	]
 	return c
 
@@ -2038,15 +2688,17 @@ static func _build_react_kick_check() -> AnimClipData:
 	c.duration_sec = 0.86
 	c.looping = false
 	c.ball_mode = BallRig.MODE_HIP_HOLD
+	c.kinematic_lag_scale = 0.90
+	c.gaze_weight = 0.0
 
 	var ready_p: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -6.0, 0.0),
-		&"spine": Vector3(-3.0, 4.0, 0.0),
+		&"hips": Vector3(0.0, -10.0, -2.0),
+		&"spine": Vector3(-3.0, 8.0, 2.0),
 		&"head": Vector3(2.0, 2.0, 0.0),
-		&"hip_l": Vector3(10.0, 0.0, -6.0),
-		&"knee_l": Vector3(-16.0, 0.0, 0.0),
-		&"ankle_l": Vector3(6.0, 0.0, 3.0),
-		&"hip_r": Vector3(10.0, 0.0, 6.0),
+		&"hip_l": Vector3(14.0, 3.0, -7.0),
+		&"knee_l": Vector3(-22.0, 0.0, 0.0),
+		&"ankle_l": Vector3(8.0, 0.0, 3.0),
+		&"hip_r": Vector3(8.0, -4.0, 7.0),
 		&"knee_r": Vector3(-16.0, 0.0, 0.0),
 		&"ankle_r": Vector3(6.0, 0.0, -3.0),
 		&"shoulder_l": Vector3(8.0, 0.0, -10.0),
@@ -2055,14 +2707,15 @@ static func _build_react_kick_check() -> AnimClipData:
 		&"elbow_r": Vector3(44.0, 0.0, -12.0),
 	}
 	var kick_out: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, 10.0, -4.0),
-		&"spine": Vector3(-12.0, -10.0, 3.0),
-		&"head": Vector3(-24.0, -12.0, 4.0), # Glance down at the kicks!
-		&"hip_l": Vector3(42.0, 14.0, -8.0), # Extend left foot forward & angle sneaker profile!
+		&"hips": Vector3(0.0, 12.0, -4.5),
+		&"spine": Vector3(-12.0, -12.0, 3.5),
+		&"neck": Vector3(-8.0, -4.0, 0.0),
+		&"head": Vector3(-22.0, -12.0, 4.0), # Glance down at sneakers!
+		&"hip_l": Vector3(44.0, 14.0, -8.0),
 		&"knee_l": Vector3(-24.0, 0.0, 0.0),
-		&"ankle_l": Vector3(-18.0, 18.0, 10.0),
-		&"hip_r": Vector3(14.0, 0.0, 7.0),
-		&"knee_r": Vector3(-26.0, 0.0, 0.0),
+		&"ankle_l": Vector3(-20.0, 18.0, 10.0),
+		&"hip_r": Vector3(16.0, 0.0, 7.0),
+		&"knee_r": Vector3(-28.0, 0.0, 0.0),
 		&"ankle_r": Vector3(12.0, 0.0, -4.0),
 		&"shoulder_l": Vector3(12.0, 0.0, -22.0),
 		&"elbow_l": Vector3(38.0, 0.0, 12.0),
@@ -2070,14 +2723,14 @@ static func _build_react_kick_check() -> AnimClipData:
 		&"elbow_r": Vector3(48.0, 0.0, -14.0),
 	}
 	var plant_tap: Dictionary[StringName, Vector3] = {
-		&"hips": Vector3(0.0, -4.0, 2.0),
-		&"spine": Vector3(-6.0, 4.0, -1.0),
+		&"hips": Vector3(0.0, -6.0, 2.0),
+		&"spine": Vector3(-6.0, 6.0, -1.0),
 		&"head": Vector3(-12.0, 4.0, 0.0),
-		&"hip_l": Vector3(18.0, 0.0, -7.0),
-		&"knee_l": Vector3(-30.0, 0.0, 0.0),
+		&"hip_l": Vector3(20.0, 2.0, -7.0),
+		&"knee_l": Vector3(-32.0, 0.0, 0.0),
 		&"ankle_l": Vector3(12.0, 0.0, 4.0),
-		&"hip_r": Vector3(14.0, 0.0, 7.0),
-		&"knee_r": Vector3(-22.0, 0.0, 0.0),
+		&"hip_r": Vector3(12.0, -3.0, 7.0),
+		&"knee_r": Vector3(-20.0, 0.0, 0.0),
 		&"ankle_r": Vector3(8.0, 0.0, -4.0),
 		&"shoulder_l": Vector3(10.0, 0.0, -14.0),
 		&"elbow_l": Vector3(28.0, 0.0, 8.0),
@@ -2085,9 +2738,9 @@ static func _build_react_kick_check() -> AnimClipData:
 		&"elbow_r": Vector3(46.0, 0.0, -12.0),
 	}
 	c.keyframes = [
-		AnimKeyframeData.create(0.00, Vector3(0.0, -0.025, 0.0), ready_p),
-		AnimKeyframeData.create(0.32, Vector3(0.03, -0.040, 0.02), kick_out, Vector3(1.01, 0.99, 1.01)),
-		AnimKeyframeData.create(0.62, Vector3(-0.01, -0.045, -0.01), plant_tap, Vector3(1.02, 0.98, 1.02)),
-		AnimKeyframeData.create(0.86, Vector3(0.0, -0.025, 0.0), ready_p),
+		AnimKeyframeData.create(0.00, Vector3(0.0, -0.025, 0.0), ready_p, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.LINEAR),
+		AnimKeyframeData.create(0.30, Vector3(0.03, -0.042, 0.02), kick_out, Vector3(1.01, 0.99, 1.01), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.SNAP_OUT),
+		AnimKeyframeData.create(0.60, Vector3(-0.01, -0.045, -0.01), plant_tap, Vector3(1.02, 0.98, 1.02), Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.OVERSHOOT_SETTLE),
+		AnimKeyframeData.create(0.86, Vector3(0.0, -0.025, 0.0), ready_p, Vector3.ONE, Vector3.ONE, Vector3.ONE, AnimKeyframeData.EaseProfile.EASE_IN_COIL),
 	]
 	return c
