@@ -1,6 +1,8 @@
 class_name PerfDebugHud
 extends Control
-## Native-resolution FPS, draw-call, and visible-triangle budget monitor.
+## Native-resolution FPS, draw-call, and visible-triangle budget telemetry strip.
+## Restyled in Phase 2B as an unobtrusive translucent dark corner strip (no yellow borders)
+## so it never competes with player-facing broadcast UI.
 ## Toggled via F3, Gamepad Back/Select, or the corner touch button.
 
 const ACTION_TOGGLE_DEBUG: StringName = &"toggle_debug_hud"
@@ -13,16 +15,15 @@ const REFRESH_INTERVAL_SEC: float = 0.25
 @export var start_expanded: bool = true
 
 var _world_viewport: SubViewport = null
-var _accent_color: Color = Color("#e4572e")
-var _warn_color: Color = Color("#c0392b")
-var _ok_color: Color = Color("#58d68d")
 var _expanded: bool = true
+var _bottom_left_dock: bool = false
 var _refresh_accum: float = 0.0
 
 var _last_fps: float = 0.0
 var _last_draw_calls: int = 0
 var _last_triangles: int = 0
 
+var _anchor_row: HBoxContainer = null
 var _toggle_button: Button = null
 var _metrics_panel: PanelContainer = null
 var _metrics_label: Label = null
@@ -32,6 +33,7 @@ func _ready() -> void:
 	_ensure_input_action()
 	_expanded = start_expanded
 	_build_ui()
+	_apply_dock_layout()
 	_apply_visibility()
 	sample_metrics()
 
@@ -40,10 +42,16 @@ func configure(world_viewport: SubViewport, palette: VenuePaletteData) -> void:
 	assert(world_viewport != null, "PerfDebugHud requires a non-null WorldSubViewport")
 	assert(palette != null, "PerfDebugHud requires a non-null VenuePaletteData")
 	_world_viewport = world_viewport
-	_accent_color = palette.accent_color
-	_warn_color = palette.warn_color
 	_apply_panel_theme()
 	sample_metrics()
+
+
+func set_corner_dock(bottom_left: bool) -> void:
+	if _bottom_left_dock == bottom_left:
+		return
+	_bottom_left_dock = bottom_left
+	_apply_dock_layout()
+	_update_label_text()
 
 
 func set_expanded(is_expanded: bool) -> void:
@@ -124,127 +132,98 @@ func _build_ui() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	var anchor_box: VBoxContainer = VBoxContainer.new()
-	anchor_box.name = "DebugAnchorBox"
-	anchor_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	anchor_box.anchor_left = 1.0
-	anchor_box.anchor_right = 1.0
-	anchor_box.anchor_top = 0.0
-	anchor_box.anchor_bottom = 0.0
-	anchor_box.offset_left = -316.0
-	anchor_box.offset_right = -16.0
-	anchor_box.offset_top = 16.0
-	anchor_box.offset_bottom = 240.0
-	anchor_box.add_theme_constant_override("separation", 6)
-	add_child(anchor_box)
-
-	var button_row: HBoxContainer = HBoxContainer.new()
-	button_row.name = "ToggleRow"
-	button_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	button_row.alignment = BoxContainer.ALIGNMENT_END
-	anchor_box.add_child(button_row)
+	_anchor_row = HBoxContainer.new()
+	_anchor_row.name = "DebugAnchorRow"
+	_anchor_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_anchor_row.add_theme_constant_override("separation", 6)
+	add_child(_anchor_row)
 
 	_toggle_button = Button.new()
 	_toggle_button.name = "DebugToggleButton"
-	_toggle_button.text = "DBG [F3]"
-	_toggle_button.custom_minimum_size = Vector2(96.0, 34.0)
-	_toggle_button.focus_mode = Control.FOCUS_ALL
+	_toggle_button.text = "F3"
+	_toggle_button.custom_minimum_size = Vector2(46.0, 26.0)
+	_toggle_button.focus_mode = Control.FOCUS_NONE
+	_toggle_button.add_theme_font_size_override("font_size", 11)
 	_toggle_button.pressed.connect(toggle_expanded)
-	button_row.add_child(_toggle_button)
+	_anchor_row.add_child(_toggle_button)
 
 	_metrics_panel = PanelContainer.new()
 	_metrics_panel.name = "MetricsPanel"
 	_metrics_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	anchor_box.add_child(_metrics_panel)
-
-	var margin: MarginContainer = MarginContainer.new()
-	margin.name = "MetricsMargin"
-	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	margin.add_theme_constant_override("margin_left", 10)
-	margin.add_theme_constant_override("margin_right", 10)
-	margin.add_theme_constant_override("margin_top", 8)
-	margin.add_theme_constant_override("margin_bottom", 8)
-	_metrics_panel.add_child(margin)
+	_anchor_row.add_child(_metrics_panel)
 
 	_metrics_label = Label.new()
 	_metrics_label.name = "MetricsLabel"
 	_metrics_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_metrics_label.add_theme_font_size_override("font_size", 13)
-	margin.add_child(_metrics_label)
+	_metrics_label.add_theme_font_size_override("font_size", 11)
+	_metrics_panel.add_child(_metrics_label)
 
 	_apply_panel_theme()
 
 
+func _apply_dock_layout() -> void:
+	if _anchor_row == null:
+		return
+	if _bottom_left_dock:
+		_anchor_row.anchor_left = 0.0
+		_anchor_row.anchor_right = 0.0
+		_anchor_row.anchor_top = 1.0
+		_anchor_row.anchor_bottom = 1.0
+		_anchor_row.offset_left = 14.0
+		_anchor_row.offset_right = 520.0
+		_anchor_row.offset_top = -38.0
+		_anchor_row.offset_bottom = -10.0
+		_anchor_row.alignment = BoxContainer.ALIGNMENT_BEGIN
+		if _toggle_button != null and _metrics_panel != null:
+			_anchor_row.move_child(_toggle_button, 0)
+	else:
+		_anchor_row.anchor_left = 1.0
+		_anchor_row.anchor_right = 1.0
+		_anchor_row.anchor_top = 0.0
+		_anchor_row.anchor_bottom = 0.0
+		_anchor_row.offset_left = -520.0
+		_anchor_row.offset_right = -14.0
+		_anchor_row.offset_top = 14.0
+		_anchor_row.offset_bottom = 44.0
+		_anchor_row.alignment = BoxContainer.ALIGNMENT_END
+		if _toggle_button != null and _metrics_panel != null:
+			_anchor_row.move_child(_metrics_panel, 0)
+
+
 func _apply_panel_theme() -> void:
 	if _metrics_panel != null:
-		var panel_style: StyleBoxFlat = StyleBoxFlat.new()
-		panel_style.bg_color = Color(0.08, 0.09, 0.11, 0.88)
-		panel_style.border_color = _accent_color if is_within_budget() else _warn_color
-		panel_style.set_border_width_all(2)
-		panel_style.set_corner_radius_all(3)
-		_metrics_panel.add_theme_stylebox_override("panel", panel_style)
-
+		BroadcastTheme.style_telemetry_panel(_metrics_panel)
 	if _toggle_button != null:
-		var btn_style: StyleBoxFlat = StyleBoxFlat.new()
-		btn_style.bg_color = Color(0.11, 0.12, 0.16, 0.92)
-		btn_style.border_color = _accent_color
-		btn_style.set_border_width_all(2)
-		btn_style.set_corner_radius_all(3)
-		_toggle_button.add_theme_stylebox_override("normal", btn_style)
-
-		var hover_style: StyleBoxFlat = btn_style.duplicate() as StyleBoxFlat
-		hover_style.bg_color = Color(0.18, 0.19, 0.25, 0.96)
-		_toggle_button.add_theme_stylebox_override("hover", hover_style)
-		_toggle_button.add_theme_stylebox_override("focus", hover_style)
+		BroadcastTheme.style_telemetry_toggle(_toggle_button)
 
 
 func _apply_visibility() -> void:
 	if _metrics_panel != null:
 		_metrics_panel.visible = _expanded
 	if _toggle_button != null:
-		_toggle_button.text = "DBG [F3] ON" if _expanded else "DBG [F3]"
+		_toggle_button.text = "DBG" if _expanded else "DBG+"
 
 
 func _update_label_text() -> void:
 	if _metrics_label == null:
 		return
 
-	var frame_ms: float = 0.0
-	if _last_fps > 0.0:
-		frame_ms = 1000.0 / _last_fps
-
-	var world_size: Vector2i = Vector2i.ZERO
-	if _world_viewport != null:
-		world_size = _world_viewport.size
-
-	var ui_size: Vector2i = Vector2i.ZERO
-	var root_vp: Viewport = get_viewport()
-	if root_vp != null:
-		ui_size = Vector2i(root_vp.get_visible_rect().size)
-
+	var world_size: Vector2i = _world_viewport.size if _world_viewport != null else Vector2i(960, 540)
 	var within_budget: bool = is_within_budget()
-	var budget_tag: String = "OK" if within_budget else "OVER BUDGET"
+	var status_tag: String = "OK" if within_budget else "OVER"
 
 	_metrics_label.text = (
-		"PERF MONITOR  [%s]\n"
-		+ "FPS:        %.1f (%.2f ms / %.2f ms)\n"
-		+ "DRAW CALLS: %d / %d\n"
-		+ "TRIANGLES:  %d / %d\n"
-		+ "3D SUBVP:   %dx%d (NEAREST)\n"
-		+ "UI CANVAS:  %dx%d (NATIVE)"
+		"FPS %.0f  |  DC %d/%d  |  TRI %.1fK/120K  |  %dx%d  [%s]"
 	) % [
-		budget_tag,
 		_last_fps,
-		frame_ms,
-		TARGET_FRAME_MS,
 		_last_draw_calls,
 		MAX_DRAW_CALLS,
-		_last_triangles,
-		MAX_VISIBLE_TRIANGLES,
+		float(_last_triangles) / 1000.0,
 		world_size.x,
 		world_size.y,
-		ui_size.x,
-		ui_size.y,
+		status_tag,
 	]
-	_metrics_label.add_theme_color_override("font_color", _ok_color if within_budget else _warn_color)
-	_apply_panel_theme()
+	_metrics_label.add_theme_color_override(
+		"font_color",
+		BroadcastTheme.COLOR_TELEMETRY_TEXT if within_budget else BroadcastTheme.COLOR_TELEMETRY_WARN_TINT
+	)

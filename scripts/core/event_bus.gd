@@ -16,3 +16,6 @@ signal intro_fade_requested(duration_sec: float)
 
 @warning_ignore("unused_signal")
 signal debug_hud_toggled(visible: bool)
+
+@warning_ignore("unused_signal")
+signal myplayer_created(player: PlayerData)

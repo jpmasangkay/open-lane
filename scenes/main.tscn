@@ -1,10 +1,11 @@
-[gd_scene load_steps=6 format=3]
+[gd_scene load_steps=7 format=3]
 
 [ext_resource type="Script" path="res://scripts/core/main_shell.gd" id="1_main_shell"]
 [ext_resource type="Script" path="res://scripts/ui/perf_debug_hud.gd" id="2_perf_debug_hud"]
 [ext_resource type="Script" path="res://scripts/rendering/venue_stage.gd" id="3_venue_stage"]
 [ext_resource type="Script" path="res://scripts/ui/phase1_showcase_hud.gd" id="4_showcase_hud"]
 [ext_resource type="Script" path="res://scripts/rig/rig_showcase_controller.gd" id="5_rig_showcase"]
+[ext_resource type="PackedScene" path="res://scenes/myplayer_builder.tscn" id="6_builder_scene"]
 
 [node name="Main" type="Node"]
 script = ExtResource("1_main_shell")
@@ -119,17 +120,6 @@ mouse_filter = 2
 theme_override_font_sizes/font_size = 13
 text = "OPEN LANE | PHASE 2A RIG SHOWCASE"
 
-[node name="PerfDebugHud" type="Control" parent="HudLayer/HudRoot"]
-unique_name_in_owner = true
-layout_mode = 1
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-grow_horizontal = 2
-grow_vertical = 2
-mouse_filter = 2
-script = ExtResource("2_perf_debug_hud")
-
 [node name="Phase1ShowcaseHud" type="Control" parent="HudLayer/HudRoot"]
 unique_name_in_owner = true
 layout_mode = 1
@@ -140,3 +130,17 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 script = ExtResource("4_showcase_hud")
+
+[node name="MyPlayerBuilderUi" parent="HudLayer/HudRoot" instance=ExtResource("6_builder_scene")]
+unique_name_in_owner = true
+
+[node name="PerfDebugHud" type="Control" parent="HudLayer/HudRoot"]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("2_perf_debug_hud")

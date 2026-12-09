@@ -6,6 +6,8 @@ extends Node3D
 ##   and all 16 procedural animation clips + IK-lite basketball.
 ## - 6-Player 3v3 Broadcast Mode: all 6 canonical Narrative Bible characters live on court.
 
+signal view_mode_changed(new_mode: StringName)
+
 const VIEW_MODE_1P: StringName = &"SHOWCASE_1P"
 const VIEW_MODE_6P: StringName = &"BROADCAST_6P"
 
@@ -50,6 +52,10 @@ var _hero_current_yaw: float = PI
 
 var _home_team: TeamData = null
 var _away_team: TeamData = null
+var _builder_mode: bool = false
+var _builder_player: PlayerData = null
+var _builder_team: TeamData = null
+var _reaction_return_timer: float = 0.0
 var _initialized: bool = false
 
 
@@ -67,6 +73,11 @@ func _process(delta: float) -> void:
 			_hero_target_yaw = fmod(_hero_target_yaw + 0.65 * dt, TAU)
 		_hero_current_yaw = lerp_angle(_hero_current_yaw, _hero_target_yaw, 1.0 - exp(-9.0 * dt))
 		hero.rotation.y = _hero_current_yaw
+		if _builder_mode and _reaction_return_timer > 0.0:
+			_reaction_return_timer = maxf(0.0, _reaction_return_timer - dt)
+			if _reaction_return_timer <= 0.0 and not _animators.is_empty():
+				_animators[0].set_force_loop(true)
+				_animators[0].play(&"idle", 0.16)
 
 
 func set_team_colors(primary: Color, accent: Color) -> void:
@@ -86,8 +97,75 @@ func set_view_mode(mode: StringName) -> void:
 	_ensure_initialized()
 	if mode != VIEW_MODE_1P and mode != VIEW_MODE_6P:
 		return
+	if mode == VIEW_MODE_6P and _builder_mode:
+		_builder_mode = false
+		_reaction_return_timer = 0.0
 	_view_mode = mode
 	_layout_players_for_mode()
+	view_mode_changed.emit(_view_mode)
+
+
+func set_builder_mode(enabled: bool) -> void:
+	_ensure_initialized()
+	_builder_mode = enabled
+	_reaction_return_timer = 0.0
+	if _builder_mode:
+		_view_mode = VIEW_MODE_1P
+		_turntable_enabled = false
+		_hero_facing_back = false
+		_hero_target_yaw = PI
+		_hero_current_yaw = PI
+		_layout_players_for_mode()
+		_rebuild_hero()
+	else:
+		_rebuild_active_players()
+		_layout_players_for_mode()
+
+
+func is_builder_mode() -> bool:
+	return _builder_mode
+
+
+func apply_builder_player(player: PlayerData, team: TeamData = null) -> void:
+	_ensure_initialized()
+	assert(player != null, "RigShowcaseController.apply_builder_player requires non-null PlayerData")
+	_builder_player = player.duplicate(true) as PlayerData
+	if not _canonical_presets.is_empty():
+		_canonical_presets[0] = _builder_player.duplicate(true) as PlayerData
+	var resolved_team: TeamData = team if team != null else _builder_team
+	if _builder_mode:
+		_rigs[0].apply_player_data(_builder_player, resolved_team)
+		_animators[0].set_ball_rig(null)
+		if _ball_rig != null:
+			_ball_rig.visible = false
+		var cur_clip: StringName = _animators[0].get_current_clip_id()
+		if cur_clip.is_empty() or ProceduralAnimator.clip_uses_ball_ik(cur_clip):
+			_animators[0].set_force_loop(true)
+			_animators[0].play(&"idle", 0.0)
+	else:
+		_rebuild_active_players()
+
+
+func orbit_hero_yaw(delta_rad: float) -> void:
+	_ensure_initialized()
+	_turntable_enabled = false
+	_hero_target_yaw = wrapf(_hero_target_yaw + delta_rad, -PI, PI)
+	_hero_facing_back = absf(angle_difference(_hero_target_yaw, 0.0)) < absf(angle_difference(_hero_target_yaw, PI))
+
+
+func trigger_builder_reaction(clip_id: StringName = &"gesture_nod") -> void:
+	_ensure_initialized()
+	if not _builder_mode or _animators.is_empty():
+		return
+	var clip: AnimClipData = ProceduralAnimator.get_clip(clip_id)
+	if clip == null or ProceduralAnimator.clip_uses_ball_ik(clip_id):
+		return
+	_animators[0].set_ball_rig(null)
+	if _ball_rig != null:
+		_ball_rig.visible = false
+	_animators[0].set_force_loop(false)
+	_animators[0].play(clip_id, 0.12)
+	_reaction_return_timer = maxf(0.45, clip.duration_sec)
 
 
 func get_view_mode() -> StringName:
@@ -367,6 +445,8 @@ func _ensure_initialized() -> void:
 	_home_team.primary_color = Color("#1D4ED8")
 	_home_team.accent_color = Color("#F8FAFC")
 
+	_builder_team = _home_team.duplicate(true) as TeamData
+
 	_away_team = TeamData.new()
 	_away_team.team_id = &"HS_STVM"
 	_away_team.team_name = "St. Vincent-St. Mary HS"
@@ -411,6 +491,14 @@ func _build_effective_hero_data() -> PlayerData:
 
 
 func _rebuild_hero() -> void:
+	if _builder_mode and _builder_player != null:
+		_rigs[0].apply_player_data(_builder_player, _builder_team)
+		_animators[0].set_ball_rig(null)
+		if _ball_rig != null:
+			_ball_rig.visible = false
+		_animators[0].set_force_loop(true)
+		_animators[0].play(&"idle", 0.0)
+		return
 	var hero_data: PlayerData = _build_effective_hero_data()
 	_rigs[0].apply_player_data(hero_data, _home_team)
 	var clip_id: StringName = get_current_clip_id()
@@ -435,8 +523,16 @@ func _layout_players_for_mode() -> void:
 		hero.position = Vector3(0.0, 0.0, 0.8)
 		_hero_current_yaw = _hero_target_yaw
 		hero.rotation = Vector3(0.0, _hero_current_yaw, 0.0)
-		_animators[0].set_ball_rig(_ball_rig)
-		_animators[0].play(get_current_clip_id(), 0.0)
+		if _builder_mode:
+			_animators[0].set_ball_rig(null)
+			if _ball_rig != null:
+				_ball_rig.visible = false
+			_animators[0].set_force_loop(true)
+			_animators[0].play(&"idle", 0.0)
+		else:
+			_animators[0].set_ball_rig(_ball_rig)
+			_animators[0].set_force_loop(true)
+			_animators[0].play(get_current_clip_id(), 0.0)
 		for i: int in range(1, 6):
 			_rigs[i].visible = false
 	else:

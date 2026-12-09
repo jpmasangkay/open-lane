@@ -27,6 +27,9 @@ const LINE_WIDTH_M: float = 0.065
 const LINE_Y_OFFSET_M: float = 0.005
 
 const MAX_CROWD_SEATS: int = 440
+const PRO_BASELINE_START_Z: float = -10.9
+const BASELINE_LED_BACKING_FRONT_OFFSET: float = 0.28
+const BASELINE_LED_GLYPH_CLEARANCE_M: float = 0.042
 
 
 static func get_default_primary_color(preset_id: StringName) -> Color:
@@ -1000,17 +1003,17 @@ static func _build_pro_arena_environment(
 	# Multi-Deck Pro Arena Bowl (Left, Right, and Baseline — 7 lower + LED suite ribbon + 4 upper)
 	_build_bowl_wing(framing_mb, accent_mb, result, -1, 10.7, 7, 4, 21.0, bowl_step, bowl_riser, team_primary, rng, 0.86, 0.50)
 	_build_bowl_wing(framing_mb, accent_mb, result, 1, 10.7, 7, 4, 21.0, bowl_step, bowl_riser, team_primary, rng, 0.86, 0.50)
-	_build_baseline_bowl(framing_mb, accent_mb, result, -10.9, 6, 20.4, bowl_step, bowl_riser, team_primary, rng, 0.86, 0.52, ribbon_text)
+	_build_baseline_bowl(framing_mb, accent_mb, result, PRO_BASELINE_START_Z, 6, 20.4, bowl_step, bowl_riser, team_primary, rng, 0.86, 0.52, ribbon_text)
 
-	# Courtside VIP Seating Rows along baseline wings (clean broadcast NBA theater silhouette)
+	# Low-profile Courtside VIP Seating Rows along baseline wings (kept strictly below baseline LED ribbon sightline)
 	for side_x: int in [-1, 1]:
 		for seat_i: int in range(5):
 			var cx: float = float(side_x) * (2.35 + float(seat_i) * 0.96)
-			var cz: float = -8.75
-			hero_mb.add_box(Vector3(cx, 0.24, cz), Vector3(0.68, 0.44, 0.62), Color("#1b1e27"), Vector3.ZERO, 0.65)
-			hero_mb.add_box(Vector3(cx, 0.62, cz - 0.26), Vector3(0.66, 0.46, 0.12), team_primary.lerp(Color("#1a1d26"), 0.20), Vector3.ZERO, 0.72)
-			hero_mb.add_box(Vector3(cx - 0.34, 0.42, cz), Vector3(0.06, 0.16, 0.52), Color("#464c58"))
-			hero_mb.add_box(Vector3(cx + 0.34, 0.42, cz), Vector3(0.06, 0.16, 0.52), Color("#464c58"))
+			var cz: float = -8.70
+			hero_mb.add_box(Vector3(cx, 0.20, cz), Vector3(0.68, 0.36, 0.58), Color("#1b1e27"), Vector3.ZERO, 0.65)
+			hero_mb.add_box(Vector3(cx, 0.50, cz - 0.24), Vector3(0.66, 0.38, 0.12), team_primary.lerp(Color("#1a1d26"), 0.20), Vector3.ZERO, 0.72)
+			hero_mb.add_box(Vector3(cx - 0.34, 0.36, cz), Vector3(0.06, 0.14, 0.48), Color("#464c58"))
+			hero_mb.add_box(Vector3(cx + 0.34, 0.36, cz), Vector3(0.06, 0.14, 0.48), Color("#464c58"))
 
 	# Courtside Dark LED Scorer's Table Ribbon (right sideline) with crisp 5x7 team-accent glyphs + monitor hoods
 	var table_x: float = 9.55
@@ -1022,11 +1025,11 @@ static func _build_pro_arena_environment(
 	result.signage_glyph_quad_count += GlyphMeshBuilder.append_text_to_builder(
 		accent_mb,
 		ribbon_text + "  -  " + ribbon_text,
-		Transform3D(Basis(Vector3.UP, -PI * 0.5), Vector3(table_face_x - 0.035, 0.48, 0.2)),
-		0.38,
+		Transform3D(Basis(Vector3.UP, -PI * 0.5), Vector3(table_face_x - 0.03, 0.48, 0.2)),
+		0.40,
 		MeshBuilder.accent_masked(1.0),
 		true,
-		0.016,
+		BASELINE_LED_GLYPH_CLEARANCE_M,
 		8.80
 	)
 	for mz: float in [-3.0, -1.0, 1.0, 3.0]:
@@ -1042,11 +1045,11 @@ static func _build_pro_arena_environment(
 	result.signage_glyph_quad_count += GlyphMeshBuilder.append_text_to_builder(
 		accent_mb,
 		ribbon_text + "  -  SHOT CLOCK 12",
-		Transform3D(Basis(Vector3.UP, PI * 0.5), Vector3(left_face_x + 0.035, 0.44, 0.2)),
-		0.34,
+		Transform3D(Basis(Vector3.UP, PI * 0.5), Vector3(left_face_x + 0.03, 0.44, 0.2)),
+		0.36,
 		MeshBuilder.accent_masked(1.0),
 		true,
-		0.016,
+		BASELINE_LED_GLYPH_CLEARANCE_M,
 		8.10
 	)
 
@@ -1190,22 +1193,24 @@ static func _build_baseline_bowl(
 	ribbon_text: String = ""
 ) -> void:
 	# Baseline dasher wall + dark LED-backing panel with crisp 5x7 team-accent LED ribbon text!
-	framing_mb.add_box(Vector3(0.0, 0.62, start_z), Vector3(width, 1.24, 0.48), team_primary, Vector3.ZERO, 0.52)
-	framing_mb.add_box(Vector3(0.0, 0.72, start_z + 0.25), Vector3(width - 0.6, 0.72, 0.06), Color("#0d1017"))
-	accent_mb.add_box(Vector3(0.0, 1.08, start_z + 0.27), Vector3(width - 0.6, 0.06, 0.05), MeshBuilder.accent_masked(1.0))
-	accent_mb.add_box(Vector3(0.0, 0.36, start_z + 0.27), Vector3(width - 0.6, 0.06, 0.05), MeshBuilder.accent_masked(1.0))
+	# Dark backing front sits at start_z + BASELINE_LED_BACKING_FRONT_OFFSET (0.28m); glyphs sit +0.042m proud to eliminate Z-fighting.
+	var backing_front_z: float = start_z + BASELINE_LED_BACKING_FRONT_OFFSET
+	framing_mb.add_box(Vector3(0.0, 0.64, start_z), Vector3(width, 1.28, 0.48), team_primary, Vector3.ZERO, 0.52)
+	framing_mb.add_box(Vector3(0.0, 0.76, backing_front_z - 0.03), Vector3(width - 0.6, 0.76, 0.06), Color("#0d1017"))
+	accent_mb.add_box(Vector3(0.0, 1.15, backing_front_z - 0.01), Vector3(width - 0.6, 0.06, 0.05), MeshBuilder.accent_masked(1.0))
+	accent_mb.add_box(Vector3(0.0, 0.37, backing_front_z - 0.01), Vector3(width - 0.6, 0.06, 0.05), MeshBuilder.accent_masked(1.0))
 	if not ribbon_text.is_empty():
 		# Stamp twin crisp 5x7 team banners flanking the hoop stanchion on the baseline LED wall
 		for side_s: float in [-1.0, 1.0]:
 			result.signage_glyph_quad_count += GlyphMeshBuilder.append_text_to_builder(
 				accent_mb,
 				ribbon_text,
-				Transform3D(Basis.IDENTITY, Vector3(side_s * (width * 0.27), 0.72, start_z + 0.30)),
-				0.44,
+				Transform3D(Basis.IDENTITY, Vector3(side_s * (width * 0.27), 0.76, backing_front_z)),
+				0.50,
 				MeshBuilder.accent_masked(1.0),
 				true,
-				0.018,
-				width * 0.42
+				BASELINE_LED_GLYPH_CLEARANCE_M,
+				width * 0.41
 			)
 
 	for t: int in range(tiers):
@@ -1358,7 +1363,7 @@ static func _resolve_team_ribbon_text(preset_id: StringName, team_label: String)
 			VenuePaletteData.PRESET_COLLEGE_ARENA:
 				return "OPEN LANE NCAA"
 			VenuePaletteData.PRESET_PRO_ARENA:
-				return "OPEN LANE PRO ARENA"
+				return "OPEN LANE PRO"
 			_:
 				return "OPEN LANE"
 	return cleaned

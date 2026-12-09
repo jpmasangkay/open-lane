@@ -252,7 +252,7 @@ func _test_five_venues_signage_horizons_and_teams() -> void:
 	_check(
 		stage.get_active_team_primary().is_equal_approx(default_pro_primary)
 		and shell.get_active_palette().accent_color.is_equal_approx(default_pro_accent)
-		and pro_def.team_ribbon_text == "OPEN LANE PRO ARENA",
+		and pro_def.team_ribbon_text == "OPEN LANE PRO",
 		"Venue Default resets primary, accent, and 5x7 LED ribbon text cleanly ('%s')" % pro_def.team_ribbon_text
 	)
 

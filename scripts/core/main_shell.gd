@@ -12,6 +12,8 @@ const INTEGER_SNAP_TOLERANCE: float = 1.12
 const BROADCAST_CAMERA_FOV: float = 55.0
 const MAX_INTRO_FADE_SEC: float = 1.5
 const DEFAULT_INTRO_FADE_SEC: float = 1.2
+const MODE_BUILDER: StringName = &"BUILDER"
+const MODE_DEV_SHOWCASE: StringName = &"DEV_SHOWCASE"
 
 @onready var _world_viewport: SubViewport = %WorldSubViewport
 @onready var _world_environment: WorldEnvironment = %BootWorldEnvironment
@@ -26,6 +28,9 @@ const DEFAULT_INTRO_FADE_SEC: float = 1.2
 @onready var _boot_badge_label: Label = %BootBadgeLabel
 @onready var _perf_debug_hud: PerfDebugHud = %PerfDebugHud
 @onready var _showcase_hud: Phase1ShowcaseHud = %Phase1ShowcaseHud
+@onready var _builder_ui: MyPlayerBuilderUi = %MyPlayerBuilderUi
+
+var _shell_mode: StringName = MODE_BUILDER
 
 var _active_palette: VenuePaletteData = null
 var _active_preset_id: StringName = VenuePaletteData.PRESET_DRIVEWAY
@@ -49,7 +54,9 @@ func _ready() -> void:
 	if _venue_stage != null:
 		_venue_stage.bind_scene_nodes(_world_environment, _key_light, _fill_light, _boot_camera)
 		apply_venue(_active_preset_id, _active_team_primary, _active_team_accent)
-		if _rig_showcase != null:
+		if _builder_ui != null:
+			set_shell_mode(MODE_BUILDER)
+		elif _rig_showcase != null:
 			_venue_stage.set_hero_camera_mode(_rig_showcase.get_view_mode() == RigShowcaseController.VIEW_MODE_1P, true)
 	else:
 		_active_palette = VenuePaletteData.create_preset(VenuePaletteData.PRESET_DRIVEWAY)
@@ -164,6 +171,50 @@ func get_showcase_hud() -> Phase1ShowcaseHud:
 	return _showcase_hud
 
 
+func get_builder_ui() -> MyPlayerBuilderUi:
+	return _builder_ui
+
+
+func get_shell_mode() -> StringName:
+	return _shell_mode
+
+
+func set_shell_mode(mode: StringName) -> void:
+	if mode != MODE_BUILDER and mode != MODE_DEV_SHOWCASE:
+		return
+	_shell_mode = mode
+	var in_builder: bool = (_shell_mode == MODE_BUILDER)
+
+	if _builder_ui != null:
+		_builder_ui.visible = in_builder
+	if _showcase_hud != null:
+		_showcase_hud.visible = not in_builder
+	if _boot_badge_panel != null:
+		_boot_badge_panel.visible = not in_builder
+	if _perf_debug_hud != null:
+		_perf_debug_hud.set_corner_dock(in_builder)
+
+	if in_builder:
+		if _active_preset_id != VenuePaletteData.PRESET_DRIVEWAY:
+			apply_venue(VenuePaletteData.PRESET_DRIVEWAY)
+		if _rig_showcase != null:
+			_rig_showcase.set_builder_mode(true)
+			if _builder_ui != null:
+				_rig_showcase.apply_builder_player(_builder_ui.build_player_data())
+				_builder_ui.set_stage_state(_rig_showcase.is_hero_facing_back(), _rig_showcase.is_turntable_enabled())
+		if _venue_stage != null:
+			_venue_stage.set_builder_camera_mode(true, true)
+		if _builder_ui != null:
+			_builder_ui.focus_default_control()
+	else:
+		if _rig_showcase != null:
+			_rig_showcase.set_builder_mode(false)
+			if _venue_stage != null:
+				_venue_stage.set_hero_camera_mode(_rig_showcase.get_view_mode() == RigShowcaseController.VIEW_MODE_1P, true)
+			if _showcase_hud != null:
+				_showcase_hud.sync_rig_state(_rig_showcase)
+
+
 func get_active_palette() -> VenuePaletteData:
 	return _active_palette
 
@@ -258,6 +309,19 @@ func _connect_signals() -> void:
 		_showcase_hud.rig_clip_cycled.connect(_on_rig_clip_cycled)
 		_showcase_hud.rig_flip_pressed.connect(_on_rig_flip_pressed)
 		_showcase_hud.rig_turntable_toggled.connect(_on_rig_turntable_toggled)
+		_showcase_hud.builder_mode_requested.connect(_on_builder_mode_requested)
+
+	if _builder_ui != null:
+		_builder_ui.player_preview_updated.connect(_on_builder_player_updated)
+		_builder_ui.orbit_drag_delta.connect(_on_builder_orbit_drag)
+		_builder_ui.flip_view_requested.connect(_on_builder_flip_view)
+		_builder_ui.spin_toggle_requested.connect(_on_builder_spin_toggled)
+		_builder_ui.reaction_requested.connect(_on_builder_reaction_requested)
+		_builder_ui.dev_sandbox_requested.connect(_on_builder_dev_sandbox_requested)
+		_builder_ui.myplayer_locked_in.connect(_on_builder_myplayer_locked_in)
+
+	if _rig_showcase != null:
+		_rig_showcase.view_mode_changed.connect(_on_rig_view_mode_changed)
 
 	var bus: Node = get_node_or_null("/root/EventBus")
 	if bus != null:
@@ -272,16 +336,12 @@ func _connect_signals() -> void:
 func _configure_boot_hud() -> void:
 	assert(_active_palette != null, "Palette must be applied before configuring HUD")
 	if _boot_badge_panel != null:
-		var style: StyleBoxFlat = StyleBoxFlat.new()
-		style.bg_color = Color(0.08, 0.09, 0.11, 0.88)
-		style.border_color = _active_palette.accent_color
-		style.set_border_width_all(2)
-		style.set_corner_radius_all(3)
-		_boot_badge_panel.add_theme_stylebox_override("panel", style)
+		_boot_badge_panel.add_theme_stylebox_override("panel", BroadcastTheme.make_card_ink(_active_palette.accent_color, true))
 
 	var light_count: int = _venue_stage.get_active_light_count() if _venue_stage != null else 2
 	var crowd_count: int = _venue_stage.get_crowd_system().get_active_spectator_count() if _venue_stage != null else 0
 	if _boot_badge_label != null:
+		_boot_badge_label.add_theme_color_override("font_color", BroadcastTheme.COLOR_TEXT_LIGHT)
 		_boot_badge_label.text = (
 			"OPEN LANE  |  %s  |  %s\n"
 			+ "3D: %dx%d NEAREST  |  LIGHTS: %d/6  |  CROWD: %d"
@@ -296,6 +356,9 @@ func _configure_boot_hud() -> void:
 
 	if _perf_debug_hud != null:
 		_perf_debug_hud.configure(_world_viewport, _active_palette)
+
+	if _builder_ui != null:
+		_builder_ui.set_accent_color(_active_palette.accent_color)
 
 	if _showcase_hud != null:
 		_showcase_hud.set_accent_color(_active_palette.accent_color)
@@ -405,6 +468,69 @@ func _on_rig_turntable_toggled() -> void:
 		return
 	_rig_showcase.toggle_turntable()
 	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
+
+
+func _on_builder_mode_requested() -> void:
+	set_shell_mode(MODE_BUILDER)
+
+
+func _on_builder_dev_sandbox_requested() -> void:
+	set_shell_mode(MODE_DEV_SHOWCASE)
+
+
+func _on_builder_player_updated(player: PlayerData) -> void:
+	if _rig_showcase != null:
+		_rig_showcase.apply_builder_player(player)
+
+
+func _on_builder_orbit_drag(delta_rad: float) -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.orbit_hero_yaw(delta_rad)
+	if _builder_ui != null:
+		_builder_ui.set_stage_state(_rig_showcase.is_hero_facing_back(), _rig_showcase.is_turntable_enabled())
+
+
+func _on_builder_flip_view() -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.flip_hero_front_back()
+	if _builder_ui != null:
+		_builder_ui.set_stage_state(_rig_showcase.is_hero_facing_back(), _rig_showcase.is_turntable_enabled())
+
+
+func _on_builder_spin_toggled() -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.toggle_turntable()
+	if _builder_ui != null:
+		_builder_ui.set_stage_state(_rig_showcase.is_hero_facing_back(), _rig_showcase.is_turntable_enabled())
+
+
+func _on_builder_reaction_requested(clip_id: StringName) -> void:
+	if _rig_showcase != null:
+		_rig_showcase.trigger_builder_reaction(clip_id)
+
+
+func _on_builder_myplayer_locked_in(player: PlayerData) -> void:
+	if _rig_showcase != null:
+		_rig_showcase.apply_builder_player(player)
+
+
+func _on_rig_view_mode_changed(new_mode: StringName) -> void:
+	# Entering 6P 3v3 broadcast view exits Builder mode cleanly so Builder UI never overlays 3v3 courts
+	if new_mode == RigShowcaseController.VIEW_MODE_6P and _shell_mode == MODE_BUILDER:
+		_shell_mode = MODE_DEV_SHOWCASE
+		if _builder_ui != null:
+			_builder_ui.visible = false
+		if _showcase_hud != null:
+			_showcase_hud.visible = true
+		if _boot_badge_panel != null:
+			_boot_badge_panel.visible = true
+		if _perf_debug_hud != null:
+			_perf_debug_hud.set_corner_dock(false)
+	if _showcase_hud != null and _rig_showcase != null:
 		_showcase_hud.sync_rig_state(_rig_showcase)
 
 

@@ -959,6 +959,9 @@ func _build_legs_and_sneakers(
 	var mismatched_socks: bool = acc_flags.get("mismatched_socks", false)
 	var yellow_kicks: bool = acc_flags.get("yellow_kicks", false)
 	var neon_kicks: bool = acc_flags.get("neon_kicks", false)
+	var chalk_ink_kicks: bool = acc_flags.get("chalk_ink_kicks", false)
+	var crimson_kicks: bool = acc_flags.get("crimson_kicks", false)
+	var midnight_volt_kicks: bool = acc_flags.get("midnight_volt_kicks", false)
 
 	for side_idx: int in range(2):
 		var is_left: bool = side_idx == 0
@@ -1065,6 +1068,15 @@ func _build_legs_and_sneakers(
 		elif neon_kicks:
 			shoe_upper = Color("#22d3ee") if is_left else Color("#f43f5e")
 			shoe_accent = Color("#fde047")
+		elif chalk_ink_kicks:
+			shoe_upper = Color("#f4f1ea")
+			shoe_accent = Color("#131720")
+		elif crimson_kicks:
+			shoe_upper = Color("#ce1141")
+			shoe_accent = Color("#f4f1ea")
+		elif midnight_volt_kicks:
+			shoe_upper = Color("#1c2230")
+			shoe_accent = Color("#a3e635")
 		_build_high_top_sneaker(ankle_bone, ankle_pos, m.h_scale, shoe_upper, shoe_accent)
 
 
@@ -1407,6 +1419,12 @@ static func _parse_accessories(accessories: PackedStringArray) -> Dictionary[Str
 			flags["yellow_kicks"] = true
 		if token.contains("neon") and (token.contains("kick") or token.contains("shoe")):
 			flags["neon_kicks"] = true
+		if token.contains("chalk_ink"):
+			flags["chalk_ink_kicks"] = true
+		if token.contains("crimson") and (token.contains("kick") or token.contains("shoe")):
+			flags["crimson_kicks"] = true
+		if token.contains("midnight_volt"):
+			flags["midnight_volt_kicks"] = true
 	return flags
 
 

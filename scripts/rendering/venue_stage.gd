@@ -10,6 +10,8 @@ const BROADCAST_POS: Vector3 = Vector3(0.0, 5.4, 10.6)
 const BROADCAST_TARGET: Vector3 = Vector3(0.0, 1.55, -2.6)
 const HERO_SHOWCASE_POS: Vector3 = Vector3(0.0, 1.68, 5.05)
 const HERO_SHOWCASE_TARGET: Vector3 = Vector3(0.0, 1.40, 0.80)
+const BUILDER_STAGE_POS: Vector3 = Vector3(1.78, 1.38, 4.65)
+const BUILDER_STAGE_TARGET: Vector3 = Vector3(1.78, 1.12, 0.80)
 const HERO_ORBIT_RADIUS: float = 4.25
 const HERO_ORBIT_HEIGHT: float = 1.68
 const ORBIT_TARGET: Vector3 = Vector3(0.0, 1.65, -2.0)
@@ -56,6 +58,7 @@ var _active_team_accent: Color = Color("#e4572e")
 
 var _orbit_enabled: bool = false
 var _hero_camera_mode: bool = false
+var _builder_camera_mode: bool = false
 var _orbit_angle: float = 0.0
 var _initialized: bool = false
 
@@ -142,6 +145,7 @@ func is_orbit_enabled() -> bool:
 
 func set_hero_camera_mode(enabled: bool, snap_immediately: bool = false) -> void:
 	_hero_camera_mode = enabled
+	_builder_camera_mode = false
 	if snap_immediately and _camera != null and _camera.is_inside_tree():
 		_camera.fov = BROADCAST_FOV
 		if _hero_camera_mode:
@@ -154,6 +158,28 @@ func set_hero_camera_mode(enabled: bool, snap_immediately: bool = false) -> void
 
 func is_hero_camera_mode() -> bool:
 	return _hero_camera_mode
+
+
+func set_builder_camera_mode(enabled: bool, snap_immediately: bool = false) -> void:
+	_builder_camera_mode = enabled
+	if enabled:
+		_hero_camera_mode = true
+		_orbit_enabled = false
+	if snap_immediately and _camera != null and _camera.is_inside_tree():
+		_camera.fov = BROADCAST_FOV
+		if _builder_camera_mode:
+			_camera.position = BUILDER_STAGE_POS
+			_camera.look_at(BUILDER_STAGE_TARGET, Vector3.UP)
+		elif _hero_camera_mode:
+			_camera.position = HERO_SHOWCASE_POS
+			_camera.look_at(HERO_SHOWCASE_TARGET, Vector3.UP)
+		else:
+			_camera.position = BROADCAST_POS
+			_camera.look_at(BROADCAST_TARGET, Vector3.UP)
+
+
+func is_builder_camera_mode() -> bool:
+	return _builder_camera_mode
 
 
 func get_active_palette() -> VenuePaletteData:
@@ -521,8 +547,8 @@ func _snap_camera_to_broadcast() -> void:
 func _step_camera(dt: float) -> void:
 	if _camera == null or not _camera.is_inside_tree():
 		return
-	var desired_pos: Vector3 = HERO_SHOWCASE_POS if _hero_camera_mode else BROADCAST_POS
-	var desired_target: Vector3 = HERO_SHOWCASE_TARGET if _hero_camera_mode else BROADCAST_TARGET
+	var desired_pos: Vector3 = BUILDER_STAGE_POS if _builder_camera_mode else (HERO_SHOWCASE_POS if _hero_camera_mode else BROADCAST_POS)
+	var desired_target: Vector3 = BUILDER_STAGE_TARGET if _builder_camera_mode else (HERO_SHOWCASE_TARGET if _hero_camera_mode else BROADCAST_TARGET)
 	if _orbit_enabled:
 		_orbit_angle = fmod(_orbit_angle + ORBIT_SPEED_RAD * dt, TAU)
 		if _hero_camera_mode:

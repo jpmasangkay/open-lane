@@ -108,6 +108,7 @@ const VALID_HAIR_STYLES: PackedStringArray = [
 @export var handedness: Handedness = Handedness.RIGHT
 @export var archetype_id: StringName = &""
 @export var build_name: String = ""
+@export var signature_tag: String = "sniper"
 @export_range(1.0, 1.6, 0.05) var head_scale: float = 1.30
 @export var rating_caps: Dictionary[String, int] = {
 	"shooting": 99,
@@ -146,6 +147,31 @@ func get_role_noun() -> String:
 		Position.PF, Position.C:
 			return "big"
 	return "guard"
+
+
+func get_signature_tag() -> String:
+	if not signature_tag.strip_edges().is_empty():
+		return signature_tag.strip_edges()
+	match archetype_id:
+		&"sharpshooter":
+			return "sniper"
+		&"slasher":
+			return "slasher"
+		&"playmaker":
+			return "playmaker"
+		&"three_and_d":
+			return "lock"
+		&"rim_protector":
+			return "rim-wrecker"
+	return "sniper"
+
+
+func get_last_name() -> String:
+	var full: String = display_name.strip_edges()
+	if full.is_empty():
+		return nickname if not nickname.is_empty() else PROTAGONIST_NICKNAME
+	var parts: PackedStringArray = full.split(" ", false)
+	return parts[parts.size() - 1]
 
 
 static func is_valid_jersey_number(value: String) -> bool:
@@ -205,6 +231,8 @@ func validate(is_playable: bool = true) -> PackedStringArray:
 			var rating_val: int = ratings[key]
 			if rating_val < MIN_RATING or rating_val > MAX_RATING:
 				errors.append("ratings['%s'] = %d out of bounds [0, 99]" % [key, rating_val])
+			elif rating_val > get_rating_cap(key):
+				errors.append("ratings['%s'] = %d exceeds computed cap %d" % [key, rating_val, get_rating_cap(key)])
 
 	if count_words(verbal_tic) > MAX_VERBAL_TIC_WORDS:
 		errors.append("verbal_tic exceeds %d-word Narrative Bible cap" % MAX_VERBAL_TIC_WORDS)

@@ -19,6 +19,7 @@ signal rig_accessories_cycled()
 signal rig_clip_cycled()
 signal rig_flip_pressed()
 signal rig_turntable_toggled()
+signal builder_mode_requested()
 
 const VENUE_ORDER: Array[StringName] = [
 	VenuePaletteData.PRESET_DRIVEWAY,
@@ -87,6 +88,7 @@ var _groan_btn: Button = null
 var _posterize_btn: Button = null
 var _fade_btn: Button = null
 var _cam_btn: Button = null
+var _builder_btn: Button = null
 var _collapse_btn: Button = null
 
 var _view_mode_btn: Button = null
@@ -201,6 +203,10 @@ func _on_collapse_pressed() -> void:
 		_collapse_btn.text = "HIDE BAR" if _bar_visible else "SHOW BAR"
 
 
+func _on_builder_mode_pressed() -> void:
+	builder_mode_requested.emit()
+
+
 func _build_ui() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -235,9 +241,14 @@ func _build_ui() -> void:
 	var top_row: HBoxContainer = HBoxContainer.new()
 	top_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top_row.alignment = BoxContainer.ALIGNMENT_END
+	top_row.add_theme_constant_override("separation", 6)
 	dock_box.add_child(top_row)
 
-	_collapse_btn = _make_button("CollapseBtn", "HIDE BAR", 88.0, 30.0)
+	_builder_btn = _make_button("BuilderModeBtn", "MYPLAYER BUILDER", 142.0, 32.0)
+	_builder_btn.pressed.connect(_on_builder_mode_pressed)
+	top_row.add_child(_builder_btn)
+
+	_collapse_btn = _make_button("CollapseBtn", "HIDE BAR", 88.0, 32.0)
 	_collapse_btn.pressed.connect(_on_collapse_pressed)
 	top_row.add_child(_collapse_btn)
 
@@ -362,6 +373,12 @@ func _wire_gamepad_focus() -> void:
 		b2.focus_neighbor_right = b2.get_path_to(_row2_buttons[(i + 1) % count])
 		b2.focus_neighbor_top = b2.get_path_to(b1)
 	_collapse_btn.focus_neighbor_bottom = _collapse_btn.get_path_to(_venue_btn)
+	if _builder_btn != null:
+		_builder_btn.focus_neighbor_right = _builder_btn.get_path_to(_collapse_btn)
+		_builder_btn.focus_neighbor_left = _builder_btn.get_path_to(_collapse_btn)
+		_builder_btn.focus_neighbor_bottom = _builder_btn.get_path_to(_venue_btn)
+		_collapse_btn.focus_neighbor_left = _collapse_btn.get_path_to(_builder_btn)
+		_collapse_btn.focus_neighbor_right = _collapse_btn.get_path_to(_builder_btn)
 
 
 func _refresh_labels() -> void:
@@ -397,12 +414,7 @@ func _apply_theme() -> void:
 		_accent_strip.color = _accent_color
 
 	if _toolbar_panel != null:
-		var panel_style: StyleBoxFlat = StyleBoxFlat.new()
-		panel_style.bg_color = Color(0.08, 0.09, 0.11, 0.88)
-		panel_style.border_color = _accent_color
-		panel_style.set_border_width_all(2)
-		panel_style.set_corner_radius_all(3)
-		_toolbar_panel.add_theme_stylebox_override("panel", panel_style)
+		_toolbar_panel.add_theme_stylebox_override("panel", BroadcastTheme.make_card_ink(_accent_color, true))
 
 	for btn: Button in _row1_buttons:
 		var active: bool = (
@@ -412,7 +424,7 @@ func _apply_theme() -> void:
 			or (btn == _posterize_btn and _posterize_on)
 			or (btn == _cam_btn and _orbit_on)
 		)
-		_style_button(btn, active)
+		BroadcastTheme.style_button_dark(btn, active, _accent_color, 6)
 
 	for btn: Button in _row2_buttons:
 		var active: bool = (
@@ -420,27 +432,9 @@ func _apply_theme() -> void:
 			or (btn == _flip_btn and _rig_facing_back)
 			or (btn == _spin_btn and _rig_turntable_on)
 		)
-		_style_button(btn, active)
+		BroadcastTheme.style_button_dark(btn, active, _accent_color, 6)
 
+	if _builder_btn != null:
+		BroadcastTheme.style_button_cta(_builder_btn, _accent_color, 10)
 	if _collapse_btn != null:
-		_style_button(_collapse_btn, false)
-
-
-func _style_button(btn: Button, highlighted: bool) -> void:
-	var normal: StyleBoxFlat = StyleBoxFlat.new()
-	normal.bg_color = _accent_color.lerp(Color(0.10, 0.11, 0.14, 1.0), 0.55) if highlighted else Color(0.12, 0.13, 0.17, 0.94)
-	normal.border_color = _accent_color if highlighted else Color(0.32, 0.35, 0.42, 0.95)
-	normal.set_border_width_all(2)
-	normal.set_corner_radius_all(3)
-	btn.add_theme_stylebox_override("normal", normal)
-
-	var hover: StyleBoxFlat = normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color(0.20, 0.22, 0.28, 0.98)
-	hover.border_color = _accent_color
-	btn.add_theme_stylebox_override("hover", hover)
-	btn.add_theme_stylebox_override("focus", hover)
-
-	var pressed: StyleBoxFlat = normal.duplicate() as StyleBoxFlat
-	pressed.bg_color = _accent_color.lerp(Color(0.08, 0.09, 0.12, 1.0), 0.35)
-	pressed.border_color = Color.WHITE
-	btn.add_theme_stylebox_override("pressed", pressed)
+		BroadcastTheme.style_button_dark(_collapse_btn, false, _accent_color, 8)
