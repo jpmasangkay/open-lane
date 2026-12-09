@@ -246,7 +246,7 @@ func _ensure_initialized() -> void:
 	_outline_mat.set_shader_parameter("outline_color", Color(0.045, 0.045, 0.06, 1.0))
 	_outline_mat.set_shader_parameter("outline_width_px", 2.0)
 	_outline_mat.set_shader_parameter("viewport_resolution", Vector2(960.0, 540.0))
-	_outline_mat.set_shader_parameter("max_world_extrusion", 0.020)
+	_outline_mat.set_shader_parameter("max_world_extrusion", 0.018)
 	_outline_mat.set_shader_parameter("use_vertex_normal", 1.0)
 
 	_body_mat = ShaderMaterial.new()

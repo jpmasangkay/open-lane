@@ -1,8 +1,8 @@
 class_name CapPreviewGrid
 extends Control
 ## Single-pass custom _draw() 2-column visual attribute cap preview grid for Step 2 (Vitals).
-## Renders all 8 potential cap bars (0-99) + live emerald/crimson delta badges in just 2 draw calls
-## (1 untextured triangle batch for tracks/fills/frames + 1 font-atlas text batch for labels).
+## Styled for the Chalk-and-Scoreboard dark concrete/arena-slate rail: renders all 8 potential
+## cap bars + vivid green/red deltas in 2 draw calls (1 untextured triangle batch + 1 text batch).
 
 const MAX_RATING_FLOAT: float = 99.0
 
@@ -19,12 +19,12 @@ const SHORT_LABELS: Dictionary[String, String] = {
 
 var _caps: Dictionary[String, int] = {}
 var _neutral_caps: Dictionary[String, int] = {}
-var _accent_color: Color = Color("#e4572e")
+var _accent_color: Color = Color("#EE8B26")
 
 
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	custom_minimum_size = Vector2(400.0, 148.0)
+	custom_minimum_size = Vector2(360.0, 152.0)
 
 
 func set_caps(
@@ -34,7 +34,7 @@ func set_caps(
 ) -> void:
 	_caps = caps.duplicate()
 	_neutral_caps = neutral_caps.duplicate()
-	_accent_color = BroadcastTheme.ensure_visible_accent(accent_color)
+	_accent_color = BroadcastTheme.resolve_rail_accent(accent_color)
 	queue_redraw()
 
 
@@ -44,27 +44,34 @@ func _draw() -> void:
 	if w <= 24.0 or h <= 40.0 or _caps.is_empty():
 		return
 
-	var pad_x: float = 14.0
-	var pad_y: float = 10.0
-	var header_h: float = 20.0
-	var footer_h: float = 18.0
-	var col_gap: float = 20.0
+	var pad_x: float = 12.0
+	var pad_y: float = 8.0
+	var header_h: float = 18.0
+	var footer_h: float = 16.0
+	var col_gap: float = 14.0
 	var col_w: float = (w - pad_x * 2.0 - col_gap) * 0.5
 	var grid_top: float = pad_y + header_h + 8.0
 	var grid_h: float = maxf(64.0, h - grid_top - pad_y - footer_h - 4.0)
 	var row_h: float = grid_h / 4.0
 
-	var label_w: float = 56.0
-	var readout_w: float = 70.0
-	var bar_h: float = minf(16.0, maxf(11.0, row_h * 0.42))
-	var bar_w: float = maxf(48.0, col_w - label_w - readout_w - 10.0)
+	var label_w: float = 48.0
+	var readout_w: float = 52.0
+	var bar_h: float = minf(14.0, maxf(10.0, row_h * 0.42))
+	var bar_w: float = maxf(36.0, col_w - label_w - readout_w - 8.0)
 
-	# --- PASS 1: Single untextured GL_TRIANGLES batch (panel + all 8 bars + ticks + borders) ---
-	draw_rect(Rect2(Vector2.ZERO, Vector2(w, h)), Color("#EFECE4"), true)
-	_draw_frame(Rect2(Vector2.ZERO, Vector2(w, h)), 1.0, BroadcastTheme.COLOR_CHALK_BORDER)
-	draw_rect(Rect2(Vector2(0.0, 0.0), Vector2(4.0, h)), _accent_color, true)
-	draw_rect(Rect2(Vector2(pad_x, pad_y + header_h), Vector2(w - pad_x * 2.0, 1.0)), BroadcastTheme.COLOR_CHALK_BORDER, true)
-	draw_rect(Rect2(Vector2(pad_x, h - pad_y - footer_h), Vector2(w - pad_x * 2.0, 1.0)), BroadcastTheme.COLOR_CHALK_BORDER, true)
+	# --- PASS 1: Single untextured GL_TRIANGLES batch (dark slab + chalk rule + 8 cap bars) ---
+	draw_rect(Rect2(Vector2.ZERO, Vector2(w, h)), BroadcastTheme.COLOR_SLATE_WELL, true)
+	_draw_frame(Rect2(Vector2.ZERO, Vector2(w, h)), 1.0, BroadcastTheme.COLOR_SLATE_CONTROL_BORDER)
+	draw_rect(Rect2(Vector2(0.0, 0.0), Vector2(3.0, h)), _accent_color, true)
+	BroadcastTheme.draw_chalk_stroke(
+		self,
+		Vector2(pad_x, pad_y + header_h + 1.0),
+		Vector2(w - pad_x, pad_y + header_h + 1.0),
+		1.5,
+		Color(0.95, 0.94, 0.91, 0.28),
+		204
+	)
+	draw_rect(Rect2(Vector2(pad_x, h - pad_y - footer_h), Vector2(w - pad_x * 2.0, 1.0)), Color(0.24, 0.29, 0.39, 0.55), true)
 
 	for i: int in range(PlayerData.RATING_KEYS.size()):
 		var key: String = PlayerData.RATING_KEYS[i]
@@ -81,50 +88,48 @@ func _draw() -> void:
 		var by: float = floorf(cy + (row_h - bar_h) * 0.5)
 		var bar_rect: Rect2 = Rect2(Vector2(bx, by), Vector2(bar_w, bar_h))
 
-		# Track
-		draw_rect(bar_rect, BroadcastTheme.COLOR_CAP_TRACK, true)
+		# Dark scoreboard track
+		draw_rect(bar_rect, BroadcastTheme.COLOR_SCORE_TRACK, true)
 
-		# Neutral baseline ghost marker (shows where neutral cap sat before physical adjustments)
+		# Neutral ghost bar if reduced by physical trade-off
 		var neu_w: float = (bar_w - 2.0) * (float(neu_val) / MAX_RATING_FLOAT)
 		var cap_w: float = (bar_w - 2.0) * (float(cap_val) / MAX_RATING_FLOAT)
 		if neu_w > cap_w:
-			draw_rect(Rect2(Vector2(bx + 1.0, by + 1.0), Vector2(neu_w, bar_h - 2.0)), Color("#DFC5C2"), true)
+			draw_rect(Rect2(Vector2(bx + 1.0, by + 1.0), Vector2(neu_w, bar_h - 2.0)), Color(0.97, 0.44, 0.44, 0.24), true)
 
-		# Current computed cap bar
-		var fill_c: Color = BroadcastTheme.COLOR_INK
+		var fill_c: Color = BroadcastTheme.COLOR_SCORE_FLOOR
 		if diff > 0:
-			fill_c = BroadcastTheme.COLOR_OK
+			fill_c = BroadcastTheme.COLOR_SCORE_OK
 		elif diff < 0:
-			fill_c = BroadcastTheme.COLOR_WARN
+			fill_c = BroadcastTheme.COLOR_SCORE_WARN
 		if cap_w > 0.5:
 			draw_rect(Rect2(Vector2(bx + 1.0, by + 1.0), Vector2(cap_w, bar_h - 2.0)), fill_c, true)
 
-		# Subtle 25 / 50 / 75 ticks
 		for tick_pct: float in [0.25, 0.50, 0.75]:
 			var tx: float = floorf(bx + 1.0 + (bar_w - 2.0) * tick_pct)
-			draw_rect(Rect2(Vector2(tx, by + 1.0), Vector2(1.0, bar_h - 2.0)), Color(1.0, 1.0, 1.0, 0.25), true)
+			draw_rect(Rect2(Vector2(tx, by + 1.0), Vector2(1.0, bar_h - 2.0)), Color(0.06, 0.08, 0.12, 0.48), true)
 
-		_draw_frame(bar_rect, 1.0, Color("#40485A"))
+		_draw_frame(bar_rect, 1.0, Color(0.24, 0.30, 0.40, 0.80))
 
-	# --- PASS 2: Single font-atlas text batch (header + all 8 stat names, cap values & deltas) ---
+	# --- PASS 2: Single font-atlas text batch (header + 8 stat codes + values & deltas) ---
 	var font: Font = get_theme_default_font()
 	if font == null:
 		font = ThemeDB.fallback_font
 	if font == null:
 		return
 
-	var hdr_baseline: float = pad_y + 13.0
+	var hdr_baseline: float = pad_y + 12.0
 	draw_string(
 		font,
 		Vector2(pad_x, hdr_baseline),
-		"LIVE MAX POTENTIAL CAPS   ·   SHIFTED BY HEIGHT / WEIGHT / WINGSPAN",
+		"LIVE POTENTIAL CAPS",
 		HORIZONTAL_ALIGNMENT_LEFT,
 		w - pad_x * 2.0,
 		11,
-		BroadcastTheme.COLOR_TEXT_MUTED_DARK
+		BroadcastTheme.COLOR_CHALK_MUTED
 	)
 
-	var font_sz: int = 12
+	var font_sz: int = 11
 	var ascent: float = font.get_ascent(font_sz)
 	var descent: float = font.get_descent(font_sz)
 	var text_y_off: float = (ascent - descent) * 0.5
@@ -146,41 +151,42 @@ func _draw() -> void:
 			Vector2(cx, baseline_y),
 			SHORT_LABELS[key],
 			HORIZONTAL_ALIGNMENT_LEFT,
-			label_w - 4.0,
+			label_w - 3.0,
 			font_sz,
-			BroadcastTheme.COLOR_TEXT_DARK
+			BroadcastTheme.COLOR_CHALK_WHITE
 		)
 
-		var readout_x: float = cx + label_w + bar_w + 6.0
+		var readout_x: float = cx + label_w + bar_w + 4.0
 		var num_str: String = "%d" % cap_val
 		var delta_str: String = ""
-		var readout_col: Color = BroadcastTheme.COLOR_TEXT_DARK
+		var readout_col: Color = BroadcastTheme.COLOR_CHALK_WHITE
 		if diff > 0:
-			delta_str = " +%d" % diff
-			readout_col = BroadcastTheme.COLOR_OK
+			delta_str = "+%d" % diff
+			readout_col = BroadcastTheme.COLOR_SCORE_OK
 		elif diff < 0:
-			delta_str = " %d" % diff
-			readout_col = BroadcastTheme.COLOR_WARN
+			delta_str = "%d" % diff
+			readout_col = BroadcastTheme.COLOR_SCORE_WARN
 
+		var combined: String = "%s %s" % [num_str, delta_str] if not delta_str.is_empty() else num_str
 		draw_string(
 			font,
 			Vector2(readout_x, baseline_y),
-			num_str + delta_str,
+			combined,
 			HORIZONTAL_ALIGNMENT_RIGHT,
 			readout_w,
 			font_sz,
 			readout_col
 		)
 
-	var foot_y: float = h - pad_y - 3.0
+	var foot_y: float = h - pad_y - 2.0
 	draw_string(
 		font,
 		Vector2(pad_x, foot_y),
-		"GREEN = GAIN VS POS AVG   ·   RED = TRADE-OFF   ·   CAPS SCALE 0-99",
+		"GREEN GAIN  ·  RED TRADE-OFF  ·  VS POS AVG",
 		HORIZONTAL_ALIGNMENT_LEFT,
 		w - pad_x * 2.0,
 		10,
-		BroadcastTheme.COLOR_TEXT_MUTED_DARK
+		BroadcastTheme.COLOR_CHALK_DIM
 	)
 
 

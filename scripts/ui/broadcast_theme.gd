@@ -8,7 +8,7 @@ extends RefCounted
 const COLOR_INK: Color = Color("#131720")
 const COLOR_INK_ELEVATED: Color = Color("#1C2331")
 const COLOR_INK_MUTED: Color = Color("#2C3548")
-const COLOR_CHALK: Color = Color("#F4F1EA")
+const COLOR_CHALK: Color = Color("#F2EFE9")
 const COLOR_CHALK_ALT: Color = Color("#E8E3D8")
 const COLOR_CHALK_HOVER: Color = Color("#DFD9CC")
 const COLOR_CHALK_BORDER: Color = Color("#C9C2B4")
@@ -18,11 +18,30 @@ const COLOR_CHALK_RULE: Color = Color("#C4BCB0")
 const COLOR_INPUT_BG: Color = Color("#FCFBF8")
 const COLOR_BORDER_INK: Color = Color("#0B0E14")
 
+# Chalk-and-Scoreboard Rail palette (Dayton concrete + arena slate, scales to NBA Finals arenas)
+const COLOR_RAIL_BG: Color = Color(0.071, 0.086, 0.118, 0.91) # #12161E @ 91%
+const COLOR_RAIL_BORDER: Color = Color(0.20, 0.25, 0.34, 0.90)
+const COLOR_SLATE_WELL: Color = Color(0.051, 0.064, 0.090, 0.94)
+const COLOR_SLATE_CONTROL: Color = Color(0.114, 0.141, 0.196, 0.94)
+const COLOR_SLATE_CONTROL_HOVER: Color = Color(0.165, 0.204, 0.278, 0.96)
+const COLOR_SLATE_CONTROL_ACTIVE: Color = Color(0.145, 0.180, 0.248, 0.98)
+const COLOR_SLATE_CONTROL_BORDER: Color = Color(0.24, 0.29, 0.39, 0.80)
+const COLOR_SLATE_DISABLED: Color = Color(0.082, 0.098, 0.133, 0.72)
+const COLOR_CHALK_WHITE: Color = Color("#F2EFE9")
+const COLOR_CHALK_MUTED: Color = Color("#94A0B4")
+const COLOR_CHALK_DIM: Color = Color("#59647A")
+const COLOR_DAYTON_ACCENT: Color = Color("#EE8B26")
+const COLOR_SCORE_OK: Color = Color("#34D399")
+const COLOR_SCORE_WARN: Color = Color("#F87171")
+const COLOR_SCORE_TRACK: Color = Color("#0A0D13")
+const COLOR_SCORE_CEILING: Color = Color("#283246")
+const COLOR_SCORE_FLOOR: Color = Color("#5C6982")
+
 const COLOR_TEXT_DARK: Color = Color("#131720")
 const COLOR_TEXT_MUTED_DARK: Color = Color("#4B5468")
 const COLOR_TEXT_DISABLED_DARK: Color = Color("#9A9489")
-const COLOR_TEXT_LIGHT: Color = Color("#F4F1EA")
-const COLOR_TEXT_MUTED_LIGHT: Color = Color("#A5AEC2")
+const COLOR_TEXT_LIGHT: Color = Color("#F2EFE9")
+const COLOR_TEXT_MUTED_LIGHT: Color = Color("#94A0B4")
 
 const COLOR_OK: Color = Color("#218854")
 const COLOR_WARN: Color = Color("#C0392B")
@@ -52,6 +71,97 @@ static func ensure_visible_accent(accent: Color) -> Color:
 	if accent.get_luminance() > 0.76:
 		return Color("#1D4ED8")
 	return accent
+
+
+static func resolve_rail_accent(venue_accent: Color) -> Color:
+	# Keeps the focused scoreboard accent luminous on dark concrete/arena-slate (#12161E).
+	# Warms Salem Ave Driveway's terracotta-orange into vivid Dayton orange-gold while
+	# faithfully preserving team accents across HS, NCAA, and NBA Finals arenas.
+	if venue_accent.is_equal_approx(Color("#e4572e")):
+		return COLOR_DAYTON_ACCENT
+	if venue_accent.get_luminance() < 0.16:
+		return venue_accent.lerp(COLOR_DAYTON_ACCENT, 0.55)
+	return venue_accent
+
+
+static func draw_chalk_stroke(
+	canvas: CanvasItem,
+	p_from: Vector2,
+	p_to: Vector2,
+	thickness: float,
+	color: Color,
+	seed_val: int = 101
+) -> void:
+	## Deterministic seeded chalk-stroke underline/selection bar rendered purely via draw_rect()
+	## so it batches inside a single untextured GL_TRIANGLES call with zero imported textures.
+	var dx: float = p_to.x - p_from.x
+	var length: float = absf(dx)
+	if length < 4.0 or thickness <= 0.0:
+		return
+	var x0: float = minf(p_from.x, p_to.x)
+	var base_y: float = floorf(p_from.y)
+	var seg_count: int = clampi(int(length / 34.0), 4, 12)
+	var seg_w: float = length / float(seg_count)
+	var state: int = absi(seed_val * 73856093 + 19349663)
+
+	for i: int in range(seg_count):
+		state = (state * 1103515245 + 12345) & 0x7FFFFFFF
+		var r0: float = float(state & 0xFF) / 255.0
+		state = (state * 1103515245 + 12345) & 0x7FFFFFFF
+		var r1: float = float(state & 0xFF) / 255.0
+		var edge_taper: float = 0.72 if (i == 0 or i == seg_count - 1) else 1.0
+		var seg_h: float = maxf(1.0, thickness * edge_taper * (0.86 + r0 * 0.24))
+		var y_jitter: float = (r1 - 0.5) * 0.9
+		var alpha_mod: float = (0.78 + r0 * 0.22) * (0.82 if (i == 0 or i == seg_count - 1) else 1.0)
+		var seg_col: Color = Color(color.r, color.g, color.b, color.a * alpha_mod)
+		var sx: float = floorf(x0 + float(i) * seg_w)
+		var sw: float = ceilf(seg_w) + 0.5
+		canvas.draw_rect(Rect2(Vector2(sx, base_y + y_jitter), Vector2(sw, seg_h)), seg_col, true)
+		# Sparse subtle chalk-dust grain fleck along upper/lower edge (restraint!)
+		if r1 > 0.72:
+			var speck_col: Color = Color(color.r, color.g, color.b, color.a * 0.32)
+			canvas.draw_rect(Rect2(Vector2(sx + seg_w * r0, base_y - 1.0), Vector2(2.0, 1.0)), speck_col, true)
+
+
+static func build_dark_rail_theme(accent: Color) -> Theme:
+	var theme: Theme = Theme.new()
+	var ui_accent: Color = resolve_rail_accent(accent)
+
+	theme.set_color("font_color", "Label", COLOR_CHALK_WHITE)
+	theme.set_font_size("font_size", "Label", 13)
+	theme.set_color("font_color", "Button", COLOR_CHALK_WHITE)
+	theme.set_color("font_hover_color", "Button", COLOR_CHALK_WHITE)
+	theme.set_color("font_focus_color", "Button", COLOR_CHALK_WHITE)
+	theme.set_color("font_pressed_color", "Button", COLOR_CHALK_WHITE)
+	theme.set_color("font_disabled_color", "Button", COLOR_CHALK_DIM)
+	theme.set_font_size("font_size", "Button", 12)
+
+	var edit_normal: StyleBoxFlat = make_box(COLOR_SLATE_WELL, COLOR_SLATE_CONTROL_BORDER, 1, CORNER_SHARP, 10, 6)
+	var edit_focus: StyleBoxFlat = make_box(COLOR_SLATE_WELL, ui_accent, 1, CORNER_SHARP, 10, 6)
+	edit_focus.border_width_left = 4
+	theme.set_stylebox("normal", "LineEdit", edit_normal)
+	theme.set_stylebox("focus", "LineEdit", edit_focus)
+	theme.set_color("font_color", "LineEdit", COLOR_CHALK_WHITE)
+	theme.set_color("font_placeholder_color", "LineEdit", COLOR_CHALK_DIM)
+	theme.set_color("caret_color", "LineEdit", ui_accent)
+	theme.set_color("selection_color", "LineEdit", Color(ui_accent.r, ui_accent.g, ui_accent.b, 0.35))
+	theme.set_font_size("font_size", "LineEdit", 14)
+
+	return theme
+
+
+static func style_line_edit_dark(edit: LineEdit, accent: Color) -> void:
+	assert(edit != null, "BroadcastTheme.style_line_edit_dark requires non-null LineEdit")
+	var ui_accent: Color = resolve_rail_accent(accent)
+	var normal: StyleBoxFlat = make_box(COLOR_SLATE_WELL, COLOR_SLATE_CONTROL_BORDER, 1, CORNER_SHARP, 10, 6)
+	var focus: StyleBoxFlat = make_box(Color("#151C28"), ui_accent, 1, CORNER_SHARP, 10, 6)
+	focus.border_width_left = 4
+	edit.add_theme_stylebox_override("normal", normal)
+	edit.add_theme_stylebox_override("focus", focus)
+	edit.add_theme_color_override("font_color", COLOR_CHALK_WHITE)
+	edit.add_theme_color_override("font_placeholder_color", COLOR_CHALK_DIM)
+	edit.add_theme_color_override("caret_color", ui_accent)
+	edit.add_theme_color_override("selection_color", Color(ui_accent.r, ui_accent.g, ui_accent.b, 0.35))
 
 
 static func make_box(

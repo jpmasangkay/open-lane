@@ -3,7 +3,7 @@ extends Resource
 ## Procedural 16-joint character rig proportions & 10-swatch skin palette.
 
 const BASE_PLAYER_HEIGHT_M: float = 1.90
-const DEFAULT_HEAD_SCALE: float = 1.30
+const DEFAULT_HEAD_SCALE: float = 1.16
 const WINGSPAN_ARM_SCALE_PER_IN: float = 0.018
 const JOINT_COUNT: int = 16
 
@@ -43,21 +43,21 @@ const SKIN_SWATCHES: PackedColorArray = [
 @export_group("Build Identity")
 @export var build_type: PlayerData.BodyBuild = PlayerData.BodyBuild.AVG
 @export_range(1.60, 2.25, 0.01) var base_height_m: float = BASE_PLAYER_HEIGHT_M
-@export_range(1.0, 1.6, 0.05) var head_scale: float = DEFAULT_HEAD_SCALE
+@export_range(1.0, 1.6, 0.02) var head_scale: float = DEFAULT_HEAD_SCALE
 
 @export_group("Silhouette Proportions")
-@export_range(0.30, 0.65, 0.01) var shoulder_width_m: float = 0.44
+@export_range(0.30, 0.65, 0.01) var shoulder_width_m: float = 0.465
 @export_range(0.70, 1.40, 0.01) var torso_width_scale: float = 1.00
 @export_range(0.70, 1.40, 0.01) var torso_depth_scale: float = 1.00
 @export_range(0.75, 1.35, 0.01) var limb_thickness_scale: float = 1.00
 
 @export_group("Segment Length Ratios (of Total Height)")
-@export_range(0.45, 0.56, 0.005) var hip_height_ratio: float = 0.50
-@export_range(0.24, 0.34, 0.005) var torso_length_ratio: float = 0.29
+@export_range(0.45, 0.56, 0.005) var hip_height_ratio: float = 0.525
+@export_range(0.24, 0.34, 0.005) var torso_length_ratio: float = 0.275
 @export_range(0.14, 0.22, 0.005) var upper_arm_length_ratio: float = 0.175
 @export_range(0.13, 0.20, 0.005) var forearm_length_ratio: float = 0.160
-@export_range(0.22, 0.29, 0.005) var thigh_length_ratio: float = 0.255
-@export_range(0.21, 0.28, 0.005) var shin_length_ratio: float = 0.245
+@export_range(0.22, 0.29, 0.005) var thigh_length_ratio: float = 0.268
+@export_range(0.21, 0.28, 0.005) var shin_length_ratio: float = 0.257
 
 
 static func create_preset(build: PlayerData.BodyBuild) -> BodyTypeData:
@@ -68,20 +68,20 @@ static func create_preset(build: PlayerData.BodyBuild) -> BodyTypeData:
 
 	match build:
 		PlayerData.BodyBuild.SLIM:
-			data.shoulder_width_m = 0.40
+			data.shoulder_width_m = 0.425
 			data.torso_width_scale = 0.88
 			data.torso_depth_scale = 0.86
-			data.limb_thickness_scale = 0.86
+			data.limb_thickness_scale = 0.85
 		PlayerData.BodyBuild.AVG:
-			data.shoulder_width_m = 0.44
+			data.shoulder_width_m = 0.465
 			data.torso_width_scale = 1.00
 			data.torso_depth_scale = 1.00
 			data.limb_thickness_scale = 1.00
 		PlayerData.BodyBuild.HEAVY:
-			data.shoulder_width_m = 0.50
-			data.torso_width_scale = 1.20
-			data.torso_depth_scale = 1.22
-			data.limb_thickness_scale = 1.18
+			data.shoulder_width_m = 0.525
+			data.torso_width_scale = 1.18
+			data.torso_depth_scale = 1.18
+			data.limb_thickness_scale = 1.16
 
 	assert(JOINT_NAMES.size() == JOINT_COUNT, "Canonical rig must define exactly 16 named joints")
 	assert(SKIN_SWATCHES.size() == 10, "Skin palette must contain exactly 10 swatches")

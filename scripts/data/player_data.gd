@@ -109,7 +109,7 @@ const VALID_HAIR_STYLES: PackedStringArray = [
 @export var archetype_id: StringName = &""
 @export var build_name: String = ""
 @export var signature_tag: String = "sniper"
-@export_range(1.0, 1.6, 0.05) var head_scale: float = 1.30
+@export_range(1.0, 1.6, 0.02) var head_scale: float = BodyTypeData.DEFAULT_HEAD_SCALE
 @export var rating_caps: Dictionary[String, int] = {
 	"shooting": 99,
 	"finishing": 99,

@@ -131,7 +131,7 @@ The 3D world renders to an offscreen `960x540` `SubViewport` with nearest-neighb
 ### Scale & Visual Invariants
 
 - **Court Dimensions:** Half-court `15.0m x 14.0m`, rim height `3.05m`, 3-point arc radius `6.75m`.
-- **Character Proportions:** Base player height `1.90m` (varying `1.75m–2.18m`), `1.3x` stylized head scale, wingspan delta `-6..+6 in` visibly scaling arm joint lengths.
+- **Character Proportions:** Base player height `1.90m` (varying `1.75m–2.18m`), `1.16x` athletic stylized head scale, wingspan delta `-6..+6 in` visibly scaling arm joint lengths.
 - **Lighting Hierarchy:** Court playing surface is always the brightest element. Strictly `<= 6` lights per surface (`1` directional key @ `1.6` + `1` fill @ `0.5` + `<= 4` venue fixture lights). No full-screen dark overlays except broadcast intro fade-up (`<= 1.5s`).
 - **Palette Slot `[4]` Override:** Team `accent_color` dynamically overrides `VenuePaletteData` slot `[4]` on jerseys, court baselines/paint accents, hanging banners, and HUD accents.
 
@@ -167,7 +167,7 @@ All 5 canonical schemas from `docs/open_lane_narrative_bible.pdf` Section 14 are
 3. `KeyGameData` (`scripts/data/key_game_data.gd`) — 13 canonical fields (`key_game_id`, `act_index`, `title`, `opponent_team_id`, `rival_npc_id`, `rule_twist_id`, `win_condition`, `pre_node_id`, `mid_node_id`, `post_node_id`, `choice_ids`, `loss_branch_node_id`, `reward_perk_id`).
 4. `StoryNodeData` (`scripts/data/story_node_data.gd`) — 8 canonical fields (`node_id`, `cutscene_shot_id`, `speaker_id`, `line_text`, `gesture_anim`, `next_node_id`, `choice_ids`, `post_feed_id`) with strict `<= 18`-word enforcement and `{ROLE_NOUN}` / `{SIGNATURE_TAG}` / `[LAST_NAME]` token expansion.
 5. `ChoiceData` (`scripts/data/choice_data.gd`) — 10 canonical fields (`choice_id`, `label_text`, `draft_stock_delta`, `chemistry_delta`, `sponsor_rep_delta`, `coach_trust_delta`, `npc_rel_deltas`, `set_flags`, `target_node_id`, `triggered_post_id`) with strict `<= 8`-word phone-safe button enforcement.
-6. `BodyTypeData` (`scripts/data/body_type_data.gd`) — 16-joint rig proportion template (`SLIM`, `AVG`, `HEAVY`), `1.3x` head scale, wingspan arm-scaling helper, and 10-swatch skin palette (`S1`–`S10`).
+6. `BodyTypeData` (`scripts/data/body_type_data.gd`) — 16-joint rig proportion template (`SLIM`, `AVG`, `HEAVY`), `1.16x` athletic head scale, wingspan arm-scaling helper, and 10-swatch skin palette (`S1`–`S10`).
 7. `VenuePaletteData` (`scripts/data/venue_palette_data.gd`) — Exact 6-slot color arrays for `DRIVEWAY`, `PARK`, `SCHOOL_GYM`, `COLLEGE_ARENA`, and `PRO_ARENA`, team slot-`[4]` override helper, and light/flicker invariants.
 8. `TeammateGradeConfig` (`scripts/data/teammate_grade_config.gd`) — Configurable weighted grade formula, minute normalization, `A+`–`F` bands, Skill Point table (`3` down to `0`), and Coach Trust role tier bands.
 

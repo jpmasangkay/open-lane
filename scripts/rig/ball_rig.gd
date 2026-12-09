@@ -10,6 +10,8 @@ const SEAM_BLACK: Color = Color("#181920")
 
 const MODE_NONE: StringName = &"NONE"
 const MODE_HIP_HOLD: StringName = &"HIP_HOLD"
+const MODE_BUILDER_IDLE: StringName = &"BUILDER_IDLE"
+const MODE_DRIBBLE_POP: StringName = &"DRIBBLE_POP"
 const MODE_DRIBBLE_L: StringName = &"DRIBBLE_L"
 const MODE_DRIBBLE_R: StringName = &"DRIBBLE_R"
 const MODE_CROSSOVER: StringName = &"CROSSOVER"
@@ -85,13 +87,111 @@ func update_for_player(
 	var ik_blend_l: float = 0.0
 	var ik_blend_r: float = 0.0
 
+	var player_data: PlayerData = rig.get_player_data()
+	var dominant_left: bool = player_data != null and player_data.handedness == PlayerData.Handedness.LEFT
+	var dom_sign: float = -1.0 if dominant_left else 1.0
+
 	match ball_mode:
 		MODE_HIP_HOLD:
-			var side_offset: Vector3 = rig_rot * Vector3(m.chest_width * 0.64, 0.02 * m.h_scale, -0.22 * m.h_scale)
+			var side_offset: Vector3 = rig_rot * Vector3(dom_sign * (m.chest_width * 0.54), 0.03 * m.h_scale, -0.15 * m.h_scale)
 			ball_world = hips_world + side_offset
-			snap_right = true
-			target_r = ball_world + rig_rot * Vector3(0.06, 0.07, 0.04)
-			ik_blend_r = 0.92
+			var hip_hand_pt: Vector3 = ball_world + rig_rot * Vector3(dom_sign * 0.088, 0.052, 0.015)
+			if dominant_left:
+				snap_left = true
+				target_l = hip_hand_pt
+				ik_blend_l = 0.86
+			else:
+				snap_right = true
+				target_r = hip_hand_pt
+				ik_blend_r = 0.86
+			_spin_angle = fmod(_spin_angle + 0.025, TAU)
+		MODE_BUILDER_IDLE:
+			# 6.4s living Salem Ave driveway idle cycle:
+			# 0.00..0.34 -> relaxed hip cradle + gentle breathing
+			# 0.34..0.42 -> smooth drop off hip to dribble pocket
+			# 0.42..0.72 -> two lazy driveway bounces on concrete with IK-lite hand snap
+			# 0.72..0.84 -> casual spin-tuck back onto hip
+			# 0.84..1.00 -> settled relaxed hip cradle
+			var hip_ball_pos: Vector3 = hips_world + rig_rot * Vector3(dom_sign * (m.chest_width * 0.54), 0.03 * m.h_scale, -0.15 * m.h_scale)
+			var pocket_xz: Vector3 = rig_rot * Vector3(dom_sign * (m.shoulder_x + 0.14 * m.h_scale), 0.0, -0.34 * m.h_scale)
+			var pocket_high: Vector3 = Vector3(hips_world.x + pocket_xz.x, m.hip_y * 0.90, hips_world.z + pocket_xz.z)
+			var hand_pt_b: Vector3 = Vector3.ZERO
+			var hand_blend_b: float = 0.86
+			if t_norm < 0.34:
+				var breathe_bob: float = sin(t_norm * TAU * 3.0) * 0.012 * m.h_scale
+				ball_world = hip_ball_pos + Vector3(0.0, breathe_bob, 0.0)
+				hand_pt_b = ball_world + rig_rot * Vector3(dom_sign * 0.088, 0.052, 0.015)
+				hand_blend_b = 0.86
+				_spin_angle = fmod(_spin_angle + 0.02, TAU)
+			elif t_norm < 0.42:
+				var drop_u: float = (t_norm - 0.34) / 0.08
+				var smooth_drop: float = drop_u * drop_u * (3.0 - 2.0 * drop_u)
+				ball_world = hip_ball_pos.lerp(pocket_high, smooth_drop)
+				hand_pt_b = ball_world + rig_rot * Vector3(dom_sign * lerpf(0.088, 0.015, smooth_drop), lerpf(0.052, BALL_RADIUS_M * 0.95, smooth_drop), lerpf(0.015, 0.01, smooth_drop))
+				hand_blend_b = 0.90
+				_spin_angle = fmod(_spin_angle + 0.08, TAU)
+			elif t_norm < 0.72:
+				var drib_u: float = (t_norm - 0.42) / 0.30
+				# Two clean concrete bounces: starts high (u=0) -> floor (0.25) -> high (0.50) -> floor (0.75) -> high (1.0)
+				var bounce_wave: float = absf(cos(drib_u * TAU))
+				var bounce_arc: float = pow(bounce_wave, 0.74)
+				var ball_y_b: float = lerpf(BALL_RADIUS_M, m.hip_y * 0.90, bounce_arc)
+				ball_world = Vector3(pocket_high.x, ball_y_b, pocket_high.z)
+				var hand_y_b: float = maxf(ball_y_b + BALL_RADIUS_M * 0.96, m.hip_y * 0.58)
+				hand_pt_b = Vector3(ball_world.x, hand_y_b, ball_world.z)
+				hand_blend_b = 0.94
+				_spin_angle = fmod(_spin_angle + 0.22, TAU)
+			elif t_norm < 0.84:
+				var tuck_u: float = (t_norm - 0.72) / 0.12
+				var smooth_tuck: float = tuck_u * tuck_u * (3.0 - 2.0 * tuck_u)
+				var spin_lift: float = sin(smooth_tuck * PI) * 0.14 * m.h_scale
+				ball_world = pocket_high.lerp(hip_ball_pos, smooth_tuck) + Vector3(0.0, spin_lift, 0.0)
+				hand_pt_b = ball_world + rig_rot * Vector3(dom_sign * lerpf(0.015, 0.088, smooth_tuck), lerpf(BALL_RADIUS_M * 0.85, 0.052, smooth_tuck), lerpf(0.01, 0.015, smooth_tuck))
+				hand_blend_b = 0.88
+				_spin_angle = fmod(_spin_angle + 0.36, TAU)
+			else:
+				var settle_bob: float = sin((t_norm - 0.84) * TAU * 3.0) * 0.010 * m.h_scale
+				ball_world = hip_ball_pos + Vector3(0.0, settle_bob, 0.0)
+				hand_pt_b = ball_world + rig_rot * Vector3(dom_sign * 0.088, 0.052, 0.015)
+				hand_blend_b = 0.86
+				_spin_angle = fmod(_spin_angle + 0.025, TAU)
+			if dominant_left:
+				snap_left = true
+				target_l = hand_pt_b
+				ik_blend_l = hand_blend_b
+			else:
+				snap_right = true
+				target_r = hand_pt_b
+				ik_blend_r = hand_blend_b
+		MODE_DRIBBLE_POP:
+			# Snappy single hard driveway pound dribble & confident hip catch (build/archetype reaction!)
+			var hip_pos_p: Vector3 = hips_world + rig_rot * Vector3(dom_sign * (m.chest_width * 0.54), 0.03 * m.h_scale, -0.15 * m.h_scale)
+			var pop_xz: Vector3 = rig_rot * Vector3(dom_sign * (m.shoulder_x + 0.16 * m.h_scale), 0.0, -0.36 * m.h_scale)
+			var pop_top: Vector3 = Vector3(hips_world.x + pop_xz.x, m.hip_y * 0.92, hips_world.z + pop_xz.z)
+			var pop_hand: Vector3 = Vector3.ZERO
+			if t_norm < 0.72:
+				var pu: float = t_norm / 0.72
+				var p_arc: float = pow(absf(cos(pu * PI)), 0.65)
+				var by_p: float = lerpf(BALL_RADIUS_M, m.hip_y * 0.94, p_arc)
+				var xy_mix: float = sin(pu * PI)
+				var base_p: Vector3 = hip_pos_p.lerp(pop_top, clampf(xy_mix * 1.4, 0.0, 1.0))
+				ball_world = Vector3(base_p.x, by_p, base_p.z)
+				pop_hand = Vector3(ball_world.x, maxf(by_p + BALL_RADIUS_M * 0.94, m.hip_y * 0.54), ball_world.z)
+				_spin_angle = fmod(_spin_angle + 0.34, TAU)
+			else:
+				var rec_u: float = (t_norm - 0.72) / 0.28
+				var sr: float = rec_u * rec_u * (3.0 - 2.0 * rec_u)
+				ball_world = pop_top.lerp(hip_pos_p, sr)
+				pop_hand = ball_world + rig_rot * Vector3(dom_sign * 0.088, 0.052, 0.015)
+				_spin_angle = fmod(_spin_angle + 0.16, TAU)
+			if dominant_left:
+				snap_left = true
+				target_l = pop_hand
+				ik_blend_l = 0.94
+			else:
+				snap_right = true
+				target_r = pop_hand
+				ik_blend_r = 0.94
 		MODE_DRIBBLE_R, MODE_DRIBBLE_L:
 			var is_left: bool = ball_mode == MODE_DRIBBLE_L
 			var side_s: float = -1.0 if is_left else 1.0
@@ -247,8 +347,8 @@ static func solve_arm_ik_lite(
 	var dist: float = clampf(raw_dist, min_reach, max_reach)
 	var dir: Vector3 = to_tgt / raw_dist
 
-	# Outward & slightly rear elbow bend pole in spine-local space (prevents torso clipping)
-	var pole_hint: Vector3 = Vector3(-0.78 if is_left else 0.78, -0.30, 0.72).normalized()
+	# Natural rear-outward elbow bend pole in spine-local space (tucks cleanly behind ribcage)
+	var pole_hint: Vector3 = Vector3(-0.56 if is_left else 0.56, -0.34, 0.82).normalized()
 	var bend_plane_n: Vector3 = dir.cross(pole_hint)
 	if bend_plane_n.length_squared() < 1e-5:
 		bend_plane_n = dir.cross(Vector3.UP)

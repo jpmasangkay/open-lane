@@ -247,7 +247,7 @@ func _test_body_type_data() -> void:
 	_check(heavy.validate().is_empty(), "HEAVY preset validates cleanly")
 	_check(BodyTypeData.JOINT_NAMES.size() == 16, "canonical rig has 16 named joints")
 	_check(BodyTypeData.SKIN_SWATCHES.size() == 10, "skin palette has 10 swatches (S1..S10)")
-	_check(is_equal_approx(avg.head_scale, 1.30), "default stylized head_scale is 1.30")
+	_check(is_equal_approx(avg.head_scale, 1.16), "default athletic head_scale is 1.16")
 	_check(
 		avg.compute_arm_length_scale(-6) < avg.compute_arm_length_scale(0)
 		and avg.compute_arm_length_scale(0) < avg.compute_arm_length_scale(6),

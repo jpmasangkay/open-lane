@@ -999,6 +999,9 @@ static func generate_build_identity(
 
 static func get_narrative_comp_profiles() -> Array[CompProfile]:
 	# Verbatim playable basketball NPCs from docs/open_lane_narrative_bible.pdf Section 4.3 (pp. 12-13).
+	# IMPORTANT: "Shades Of" comps are grounded strictly in canonical Narrative Bible physicals
+	# (position, height, wingspan) and documented playstyle/signature-move archetypes — the relative
+	# shape vectors below encode Bible playstyle tendencies for cosine matching, NOT invented PDF ratings.
 	if not _comp_profiles_cache.is_empty():
 		return _comp_profiles_cache
 

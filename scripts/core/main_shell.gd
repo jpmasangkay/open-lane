@@ -79,6 +79,14 @@ func _exit_tree() -> void:
 			bus.disconnect("intro_fade_requested", fade_cb)
 
 
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		var key: InputEventKey = event as InputEventKey
+		if key.keycode == KEY_F4 and _shell_mode == MODE_DEV_SHOWCASE:
+			set_shell_mode(MODE_BUILDER)
+			get_viewport().set_input_as_handled()
+
+
 func _process(delta: float) -> void:
 	if _intro_fade_remaining_sec <= 0.0:
 		return

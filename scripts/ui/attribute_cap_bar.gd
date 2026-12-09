@@ -1,27 +1,27 @@
 class_name AttributeCapBar
 extends Control
-## Procedural dual-layer sports-broadcast attribute bar (0-99).
-## Renders current allocated rating, potential cap ceiling, 10-point broadcast segment ticks,
-## and hard cap wall purely via filled draw_rect() calls (1 single GL_TRIANGLES batch).
+## Procedural dual-layer scoreboard attribute bar (0-99) for dark concrete/arena-slate rails.
+## Renders current allocated rating, potential cap ceiling, 10-point scoreboard ticks,
+## and crisp chalk ceiling marker purely via filled draw_rect() calls (1 GL_TRIANGLES batch).
 
 const MAX_RATING_FLOAT: float = 99.0
 
 var _current_value: int = 50
 var _max_cap: int = 85
 var _floor_value: int = 45
-var _accent_color: Color = Color("#e4572e")
+var _accent_color: Color = Color("#EE8B26")
 
 
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	custom_minimum_size = Vector2(120.0, 22.0)
+	custom_minimum_size = Vector2(110.0, 20.0)
 
 
 func set_values(current_value: int, max_cap: int, floor_value: int, accent_color: Color) -> void:
 	var clamped_cap: int = clampi(max_cap, 0, 99)
 	var clamped_floor: int = clampi(floor_value, 0, clamped_cap)
 	var clamped_cur: int = clampi(current_value, 0, clamped_cap)
-	var resolved_accent: Color = BroadcastTheme.ensure_visible_accent(accent_color)
+	var resolved_accent: Color = BroadcastTheme.resolve_rail_accent(accent_color)
 	if (
 		_current_value == clamped_cur
 		and _max_cap == clamped_cap
@@ -69,22 +69,22 @@ static func draw_bar_into(
 	var clamped_cap: int = clampi(max_cap, 0, 99)
 	var clamped_floor: int = clampi(floor_value, 0, clamped_cap)
 	var clamped_cur: int = clampi(current_value, 0, clamped_cap)
-	var ui_accent: Color = BroadcastTheme.ensure_visible_accent(accent_color)
+	var ui_accent: Color = BroadcastTheme.resolve_rail_accent(accent_color)
 
-	# 1) Recessed 0-99 full track
-	canvas.draw_rect(Rect2(Vector2(ox, oy), Vector2(w, h)), BroadcastTheme.COLOR_CAP_TRACK, true)
+	# 1) Recessed dark scoreboard track
+	canvas.draw_rect(Rect2(Vector2(ox, oy), Vector2(w, h)), BroadcastTheme.COLOR_SCORE_TRACK, true)
 
-	# 2) Potential cap ceiling fill (0 .. max_cap / 99)
+	# 2) Potential cap ceiling range (0 .. max_cap / 99)
 	var cap_ratio: float = clampf(float(clamped_cap) / MAX_RATING_FLOAT, 0.0, 1.0)
 	var cap_w: float = inner_w * cap_ratio
 	if cap_w > 0.5:
 		canvas.draw_rect(
 			Rect2(Vector2(ox + pad, oy + pad), Vector2(cap_w, inner_h)),
-			BroadcastTheme.COLOR_CAP_CEILING,
+			BroadcastTheme.COLOR_SCORE_CEILING,
 			true
 		)
 
-	# 3) Current allocated fill: floor in deep broadcast ink, player-added points in solid team accent
+	# 3) Allocated rating: baseline floor in cool slate, invested points in luminous focused accent
 	var cur_ratio: float = clampf(float(clamped_cur) / MAX_RATING_FLOAT, 0.0, 1.0)
 	var cur_w: float = inner_w * cur_ratio
 	if cur_w > 0.5:
@@ -93,7 +93,7 @@ static func draw_bar_into(
 		if floor_w > 0.5:
 			canvas.draw_rect(
 				Rect2(Vector2(ox + pad, oy + pad), Vector2(floor_w, inner_h)),
-				BroadcastTheme.COLOR_INK,
+				BroadcastTheme.COLOR_SCORE_FLOOR,
 				true
 			)
 		var added_w: float = cur_w - floor_w
@@ -104,20 +104,20 @@ static func draw_bar_into(
 				true
 			)
 
-	# 4) Broadcast 10-point vertical segment ticks (filled rects -> stays in single triangle batch!)
+	# 4) Scoreboard 10-point LED dividers
 	for tick_idx: int in range(1, 10):
 		var tx: float = floorf(ox + pad + inner_w * (float(tick_idx * 10) / MAX_RATING_FLOAT))
-		var tick_col: Color = Color(0.96, 0.95, 0.92, 0.36) if (tick_idx * 10) <= clamped_cur else Color(0.12, 0.15, 0.22, 0.16)
+		var tick_col: Color = Color(0.05, 0.07, 0.10, 0.55) if (tick_idx * 10) <= clamped_cur else Color(0.95, 0.94, 0.91, 0.10)
 		canvas.draw_rect(Rect2(Vector2(tx, oy + pad), Vector2(1.0, inner_h)), tick_col, true)
 
-	# 5) Crisp 2px dark-ink potential ceiling marker
+	# 5) Crisp chalk potential ceiling marker
 	if clamped_cap > 0 and clamped_cap < 99:
 		var cap_x: float = floorf(ox + pad + cap_w)
-		canvas.draw_rect(Rect2(Vector2(cap_x - 1.0, oy + pad), Vector2(2.0, inner_h)), BroadcastTheme.COLOR_BORDER_INK, true)
+		canvas.draw_rect(Rect2(Vector2(cap_x - 1.0, oy + pad), Vector2(2.0, inner_h)), BroadcastTheme.COLOR_CHALK_WHITE, true)
 
-	# 6) Subtle 1px dark outer frame (4 filled strips -> zero GL_LINES batch breaks)
+	# 6) Subtle 1px slate frame
 	var b: float = 1.0
-	var edge_c: Color = Color("#2C3240")
+	var edge_c: Color = Color(0.24, 0.30, 0.40, 0.85)
 	canvas.draw_rect(Rect2(Vector2(ox, oy), Vector2(w, b)), edge_c, true)
 	canvas.draw_rect(Rect2(Vector2(ox, oy + h - b), Vector2(w, b)), edge_c, true)
 	canvas.draw_rect(Rect2(Vector2(ox, oy + b), Vector2(b, h - b * 2.0)), edge_c, true)

@@ -76,8 +76,9 @@ func _process(delta: float) -> void:
 		if _builder_mode and _reaction_return_timer > 0.0:
 			_reaction_return_timer = maxf(0.0, _reaction_return_timer - dt)
 			if _reaction_return_timer <= 0.0 and not _animators.is_empty():
+				_animators[0].set_ball_rig(_ball_rig)
 				_animators[0].set_force_loop(true)
-				_animators[0].play(&"idle", 0.16)
+				_animators[0].play(&"builder_idle", 0.16)
 
 
 func set_team_colors(primary: Color, accent: Color) -> void:
@@ -135,13 +136,14 @@ func apply_builder_player(player: PlayerData, team: TeamData = null) -> void:
 	var resolved_team: TeamData = team if team != null else _builder_team
 	if _builder_mode:
 		_rigs[0].apply_player_data(_builder_player, resolved_team)
-		_animators[0].set_ball_rig(null)
-		if _ball_rig != null:
-			_ball_rig.visible = false
+		_animators[0].set_ball_rig(_ball_rig)
 		var cur_clip: StringName = _animators[0].get_current_clip_id()
-		if cur_clip.is_empty() or ProceduralAnimator.clip_uses_ball_ik(cur_clip):
+		if cur_clip.is_empty() or cur_clip == &"idle":
 			_animators[0].set_force_loop(true)
-			_animators[0].play(&"idle", 0.0)
+			_animators[0].play(&"builder_idle", 0.0)
+		else:
+			# Preserve living idle phase or ongoing reaction across live mesh rebuilds!
+			_animators[0].step(0.0)
 	else:
 		_rebuild_active_players()
 
@@ -153,16 +155,14 @@ func orbit_hero_yaw(delta_rad: float) -> void:
 	_hero_facing_back = absf(angle_difference(_hero_target_yaw, 0.0)) < absf(angle_difference(_hero_target_yaw, PI))
 
 
-func trigger_builder_reaction(clip_id: StringName = &"gesture_nod") -> void:
+func trigger_builder_reaction(clip_id: StringName = &"react_hair_nod") -> void:
 	_ensure_initialized()
 	if not _builder_mode or _animators.is_empty():
 		return
 	var clip: AnimClipData = ProceduralAnimator.get_clip(clip_id)
-	if clip == null or ProceduralAnimator.clip_uses_ball_ik(clip_id):
+	if clip == null:
 		return
-	_animators[0].set_ball_rig(null)
-	if _ball_rig != null:
-		_ball_rig.visible = false
+	_animators[0].set_ball_rig(_ball_rig)
 	_animators[0].set_force_loop(false)
 	_animators[0].play(clip_id, 0.12)
 	_reaction_return_timer = maxf(0.45, clip.duration_sec)
@@ -231,7 +231,7 @@ func play_clip(clip_id: StringName) -> void:
 		_clip_idx = found
 	if not _animators.is_empty():
 		_animators[0].set_force_loop(true)
-		_animators[0].play(clip_id, 0.08)
+		_animators[0].play(clip_id, 0.12)
 
 
 func flip_hero_front_back(snap: bool = false) -> bool:
@@ -493,11 +493,9 @@ func _build_effective_hero_data() -> PlayerData:
 func _rebuild_hero() -> void:
 	if _builder_mode and _builder_player != null:
 		_rigs[0].apply_player_data(_builder_player, _builder_team)
-		_animators[0].set_ball_rig(null)
-		if _ball_rig != null:
-			_ball_rig.visible = false
+		_animators[0].set_ball_rig(_ball_rig)
 		_animators[0].set_force_loop(true)
-		_animators[0].play(&"idle", 0.0)
+		_animators[0].play(&"builder_idle", 0.0)
 		return
 	var hero_data: PlayerData = _build_effective_hero_data()
 	_rigs[0].apply_player_data(hero_data, _home_team)
@@ -524,11 +522,9 @@ func _layout_players_for_mode() -> void:
 		_hero_current_yaw = _hero_target_yaw
 		hero.rotation = Vector3(0.0, _hero_current_yaw, 0.0)
 		if _builder_mode:
-			_animators[0].set_ball_rig(null)
-			if _ball_rig != null:
-				_ball_rig.visible = false
+			_animators[0].set_ball_rig(_ball_rig)
 			_animators[0].set_force_loop(true)
-			_animators[0].play(&"idle", 0.0)
+			_animators[0].play(&"builder_idle", 0.0)
 		else:
 			_animators[0].set_ball_rig(_ball_rig)
 			_animators[0].set_force_loop(true)

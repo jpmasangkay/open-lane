@@ -3,12 +3,17 @@ extends Resource
 ## Strict-typed procedural animation clip Resource driven by AnimKeyframeData entries.
 
 const MAX_KEYFRAMES: int = 32
+const BODY_MASK_FULL: int = 0
+const BODY_MASK_LOWER: int = 1
+const BODY_MASK_UPPER: int = 2
 
 @export var clip_id: StringName = &"idle"
 @export var duration_sec: float = 1.0
 @export var looping: bool = true
 @export var apex_time_sec: float = -1.0
 @export var ball_mode: StringName = BallRig.MODE_NONE
+@export var body_mask: int = BODY_MASK_FULL
+@export var reference_speed_mps: float = 0.0
 @export var keyframes: Array[AnimKeyframeData] = []
 
 
@@ -18,6 +23,10 @@ func validate() -> PackedStringArray:
 		errors.append("clip_id must not be empty")
 	if duration_sec <= 0.0:
 		errors.append("duration_sec must be positive")
+	if body_mask < BODY_MASK_FULL or body_mask > BODY_MASK_UPPER:
+		errors.append("body_mask %d out of bounds [0, 2]" % body_mask)
+	if reference_speed_mps < 0.0:
+		errors.append("reference_speed_mps must be non-negative")
 	if keyframes.size() < 2 or keyframes.size() > MAX_KEYFRAMES:
 		errors.append("keyframes count %d out of bounds [2, %d]" % [keyframes.size(), MAX_KEYFRAMES])
 	for i: int in range(1, keyframes.size()):
