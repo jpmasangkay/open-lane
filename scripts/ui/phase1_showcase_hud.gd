@@ -20,6 +20,11 @@ signal rig_clip_cycled()
 signal rig_flip_pressed()
 signal rig_turntable_toggled()
 signal builder_mode_requested()
+signal anim_lab_clip_stepped(delta_idx: int)
+signal anim_lab_speed_toggled()
+signal anim_lab_pause_toggled()
+signal anim_lab_scrub_frames(frame_delta: int)
+signal anim_lab_angle_cycled()
 
 const VENUE_ORDER: Array[StringName] = [
 	VenuePaletteData.PRESET_DRIVEWAY,
@@ -77,6 +82,10 @@ var _rig_gear_label: String = "Default"
 var _rig_clip_label: String = "idle"
 var _rig_facing_back: bool = false
 var _rig_turntable_on: bool = false
+var _lab_slow_mo: bool = false
+var _lab_paused: bool = false
+var _lab_angle_label: String = "FRONT"
+var _lab_time_label: String = "0.00s"
 
 var _accent_strip: ColorRect = null
 var _toolbar_panel: PanelContainer = null
@@ -100,8 +109,18 @@ var _clip_btn: Button = null
 var _flip_btn: Button = null
 var _spin_btn: Button = null
 
+var _lab_row: HBoxContainer = null
+var _lab_prev_clip_btn: Button = null
+var _lab_next_clip_btn: Button = null
+var _lab_speed_btn: Button = null
+var _lab_pause_btn: Button = null
+var _lab_prev_frame_btn: Button = null
+var _lab_next_frame_btn: Button = null
+var _lab_angle_btn: Button = null
+
 var _row1_buttons: Array[Button] = []
 var _row2_buttons: Array[Button] = []
+var _row3_buttons: Array[Button] = []
 
 
 func _ready() -> void:
@@ -142,6 +161,13 @@ func sync_rig_state(showcase: RigShowcaseController) -> void:
 	_rig_clip_label = String(showcase.get_current_clip_id())
 	_rig_facing_back = showcase.is_hero_facing_back()
 	_rig_turntable_on = showcase.is_turntable_enabled()
+	_lab_slow_mo = showcase.is_anim_slow_mo()
+	_lab_paused = showcase.is_anim_paused()
+	_lab_angle_label = showcase.get_camera_angle_label()
+	_lab_time_label = showcase.get_current_clip_time_label()
+	if _lab_row != null:
+		# Hide Animation Lab row in 6P 3v3 broadcast mode so 6P draw-call budget stays 100% unchanged!
+		_lab_row.visible = (_rig_view_mode == RigShowcaseController.VIEW_MODE_1P)
 	_refresh_labels()
 	_apply_theme()
 
@@ -232,7 +258,7 @@ func _build_ui() -> void:
 	dock_box.anchor_bottom = 1.0
 	dock_box.offset_left = 12.0
 	dock_box.offset_right = -12.0
-	dock_box.offset_top = -142.0
+	dock_box.offset_top = -182.0
 	dock_box.offset_bottom = -10.0
 	dock_box.alignment = BoxContainer.ALIGNMENT_END
 	dock_box.add_theme_constant_override("separation", 4)
@@ -344,8 +370,43 @@ func _build_ui() -> void:
 	_spin_btn.pressed.connect(func() -> void: rig_turntable_toggled.emit())
 	row2.add_child(_spin_btn)
 
+	# Row 3 (1P Hero Inspection Only): Compact Animation Lab controls
+	_lab_row = HBoxContainer.new()
+	_lab_row.name = "AnimLabRow"
+	_lab_row.add_theme_constant_override("separation", 5)
+	rows_vbox.add_child(_lab_row)
+
+	_lab_prev_clip_btn = _make_button("LabPrevClipBtn", "< CLIP", 86.0, 32.0)
+	_lab_prev_clip_btn.pressed.connect(func() -> void: anim_lab_clip_stepped.emit(-1))
+	_lab_row.add_child(_lab_prev_clip_btn)
+
+	_lab_next_clip_btn = _make_button("LabNextClipBtn", "CLIP >", 86.0, 32.0)
+	_lab_next_clip_btn.pressed.connect(func() -> void: anim_lab_clip_stepped.emit(1))
+	_lab_row.add_child(_lab_next_clip_btn)
+
+	_lab_speed_btn = _make_button("LabSpeedBtn", "SPD: 1.0X", 108.0, 32.0)
+	_lab_speed_btn.pressed.connect(func() -> void: anim_lab_speed_toggled.emit())
+	_lab_row.add_child(_lab_speed_btn)
+
+	_lab_pause_btn = _make_button("LabPauseBtn", "PAUSE", 148.0, 32.0)
+	_lab_pause_btn.pressed.connect(func() -> void: anim_lab_pause_toggled.emit())
+	_lab_row.add_child(_lab_pause_btn)
+
+	_lab_prev_frame_btn = _make_button("LabPrevFrameBtn", "-1F", 66.0, 32.0)
+	_lab_prev_frame_btn.pressed.connect(func() -> void: anim_lab_scrub_frames.emit(-1))
+	_lab_row.add_child(_lab_prev_frame_btn)
+
+	_lab_next_frame_btn = _make_button("LabNextFrameBtn", "+1F", 66.0, 32.0)
+	_lab_next_frame_btn.pressed.connect(func() -> void: anim_lab_scrub_frames.emit(1))
+	_lab_row.add_child(_lab_next_frame_btn)
+
+	_lab_angle_btn = _make_button("LabAngleBtn", "VIEW: FRONT", 122.0, 32.0)
+	_lab_angle_btn.pressed.connect(func() -> void: anim_lab_angle_cycled.emit())
+	_lab_row.add_child(_lab_angle_btn)
+
 	_row1_buttons = [_venue_btn, _team_btn, _idle_btn, _cheer_btn, _groan_btn, _posterize_btn, _fade_btn, _cam_btn]
 	_row2_buttons = [_view_mode_btn, _hero_btn, _span_btn, _hair_btn, _gear_btn, _clip_btn, _flip_btn, _spin_btn]
+	_row3_buttons = [_lab_prev_clip_btn, _lab_next_clip_btn, _lab_speed_btn, _lab_pause_btn, _lab_prev_frame_btn, _lab_next_frame_btn, _lab_angle_btn]
 	_wire_gamepad_focus()
 
 
@@ -372,6 +433,14 @@ func _wire_gamepad_focus() -> void:
 		b2.focus_neighbor_left = b2.get_path_to(_row2_buttons[(i - 1 + count) % count])
 		b2.focus_neighbor_right = b2.get_path_to(_row2_buttons[(i + 1) % count])
 		b2.focus_neighbor_top = b2.get_path_to(b1)
+		if not _row3_buttons.is_empty():
+			b2.focus_neighbor_bottom = b2.get_path_to(_row3_buttons[mini(i, _row3_buttons.size() - 1)])
+	var r3_count: int = _row3_buttons.size()
+	for j: int in range(r3_count):
+		var b3: Button = _row3_buttons[j]
+		b3.focus_neighbor_left = b3.get_path_to(_row3_buttons[(j - 1 + r3_count) % r3_count])
+		b3.focus_neighbor_right = b3.get_path_to(_row3_buttons[(j + 1) % r3_count])
+		b3.focus_neighbor_top = b3.get_path_to(_row2_buttons[mini(j, count - 1)])
 	_collapse_btn.focus_neighbor_bottom = _collapse_btn.get_path_to(_venue_btn)
 	if _builder_btn != null:
 		_builder_btn.focus_neighbor_right = _builder_btn.get_path_to(_collapse_btn)
@@ -407,6 +476,12 @@ func _refresh_labels() -> void:
 		_flip_btn.text = "FLIP: BACK" if _rig_facing_back else "FLIP: FRONT"
 	if _spin_btn != null:
 		_spin_btn.text = "SPIN: ON" if _rig_turntable_on else "SPIN: OFF"
+	if _lab_speed_btn != null:
+		_lab_speed_btn.text = "SPD: 0.25X" if _lab_slow_mo else "SPD: 1.0X"
+	if _lab_pause_btn != null:
+		_lab_pause_btn.text = ("PLAY %s" % _lab_time_label) if _lab_paused else "PAUSE"
+	if _lab_angle_btn != null:
+		_lab_angle_btn.text = "ANGLE: %s" % _lab_angle_label
 
 
 func _apply_theme() -> void:
@@ -433,6 +508,14 @@ func _apply_theme() -> void:
 			or (btn == _spin_btn and _rig_turntable_on)
 		)
 		BroadcastTheme.style_button_dark(btn, active, _accent_color, 6)
+
+	for btn: Button in _row3_buttons:
+		var active_lab: bool = (
+			(btn == _lab_speed_btn and _lab_slow_mo)
+			or (btn == _lab_pause_btn and _lab_paused)
+			or (btn == _lab_angle_btn and _lab_angle_label != "FRONT")
+		)
+		BroadcastTheme.style_button_dark(btn, active_lab, _accent_color, 6)
 
 	if _builder_btn != null:
 		BroadcastTheme.style_button_cta(_builder_btn, _accent_color, 10)

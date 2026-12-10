@@ -10,6 +10,8 @@ signal view_mode_changed(new_mode: StringName)
 
 const VIEW_MODE_1P: StringName = &"SHOWCASE_1P"
 const VIEW_MODE_6P: StringName = &"BROADCAST_6P"
+const ANGLE_LABELS: PackedStringArray = ["FRONT", "3/4", "SIDE"]
+const ANGLE_YAWS_RAD: PackedFloat32Array = [PI, PI - 0.58, PI * 0.5]
 
 static func _get_accessory_preset(idx: int) -> PackedStringArray:
 	match idx:
@@ -45,6 +47,9 @@ var _hair_idx: int = 0
 var _accessory_mode_idx: int = 0 # 0 = preset canonical accessories, 1..5 = ACCESSORY_PRESETS[idx-1]
 var _wingspan_override_mode: int = 0 # 0 = preset default, 1 = -6", 2 = +6"
 var _clip_idx: int = 0
+var _angle_preset_idx: int = 0 # 0=FRONT, 1=3/4, 2=SIDE
+var _anim_slow_mo: bool = false
+var _anim_paused: bool = false
 var _hero_facing_back: bool = false
 var _turntable_enabled: bool = false
 var _hero_target_yaw: float = PI
@@ -130,6 +135,12 @@ func set_builder_mode(enabled: bool) -> void:
 		_view_mode = VIEW_MODE_1P
 		_turntable_enabled = false
 		_hero_facing_back = false
+		_angle_preset_idx = 0
+		_anim_slow_mo = false
+		_anim_paused = false
+		if not _animators.is_empty():
+			_animators[0].set_time_scale(1.0)
+			_animators[0].set_playing(true)
 		_hero_target_yaw = PI
 		_hero_current_yaw = PI
 		_layout_players_for_mode()
@@ -230,10 +241,22 @@ func cycle_wingspan_compare() -> String:
 	return get_wingspan_label()
 
 
-func cycle_animation_clip() -> StringName:
-	_ensure_initialized()
+func get_lab_clip_ids() -> Array[StringName]:
 	var clips: Array[StringName] = ProceduralAnimator.get_all_clip_ids()
-	_clip_idx = (_clip_idx + 1) % clips.size()
+	for ext_id: StringName in [&"builder_idle", &"def_slide_l", &"def_slide_r"]:
+		if not clips.has(ext_id):
+			clips.append(ext_id)
+	return clips
+
+
+func cycle_animation_clip() -> StringName:
+	return step_animation_clip(1)
+
+
+func step_animation_clip(delta_idx: int) -> StringName:
+	_ensure_initialized()
+	var clips: Array[StringName] = get_lab_clip_ids()
+	_clip_idx = posmod(_clip_idx + delta_idx, clips.size())
 	var next_clip: StringName = clips[_clip_idx]
 	play_clip(next_clip)
 	return next_clip
@@ -241,13 +264,73 @@ func cycle_animation_clip() -> StringName:
 
 func play_clip(clip_id: StringName) -> void:
 	_ensure_initialized()
-	var clips: Array[StringName] = ProceduralAnimator.get_all_clip_ids()
+	var clips: Array[StringName] = get_lab_clip_ids()
 	var found: int = clips.find(clip_id)
 	if found >= 0:
 		_clip_idx = found
 	if not _animators.is_empty():
 		_animators[0].set_force_loop(true)
-		_animators[0].play(clip_id, 0.12)
+		_animators[0].play(clip_id, 0.14)
+		_animators[0].set_time_scale(0.25 if _anim_slow_mo else 1.0)
+		_animators[0].set_playing(not _anim_paused)
+
+
+func toggle_anim_speed() -> float:
+	_ensure_initialized()
+	_anim_slow_mo = not _anim_slow_mo
+	var scale_val: float = 0.25 if _anim_slow_mo else 1.0
+	if not _animators.is_empty():
+		_animators[0].set_time_scale(scale_val)
+	return scale_val
+
+
+func is_anim_slow_mo() -> bool:
+	return _anim_slow_mo
+
+
+func toggle_anim_paused() -> bool:
+	_ensure_initialized()
+	_anim_paused = not _anim_paused
+	if not _animators.is_empty():
+		_animators[0].set_playing(not _anim_paused)
+	return _anim_paused
+
+
+func is_anim_paused() -> bool:
+	return _anim_paused
+
+
+func scrub_anim_frames(frame_delta: int) -> float:
+	_ensure_initialized()
+	if _animators.is_empty():
+		return 0.0
+	_anim_paused = true
+	_animators[0].set_playing(false)
+	_animators[0].step_scrub_frames(frame_delta, 60.0)
+	return _animators[0].get_current_time_sec()
+
+
+func cycle_camera_angle(snap: bool = false) -> String:
+	_ensure_initialized()
+	_turntable_enabled = false
+	_hero_facing_back = false
+	_angle_preset_idx = (_angle_preset_idx + 1) % ANGLE_LABELS.size()
+	_hero_target_yaw = ANGLE_YAWS_RAD[_angle_preset_idx]
+	if snap:
+		_hero_current_yaw = _hero_target_yaw
+		if not _rigs.is_empty():
+			_rigs[0].rotation.y = _hero_current_yaw
+	return ANGLE_LABELS[_angle_preset_idx]
+
+
+func get_camera_angle_label() -> String:
+	return ANGLE_LABELS[_angle_preset_idx]
+
+
+func get_current_clip_time_label() -> String:
+	if _animators.is_empty():
+		return "0.00s"
+	return "%.2f/%.2fs" % [_animators[0].get_current_time_sec(), _animators[0].get_current_duration_sec()]
 
 
 func flip_hero_front_back(snap: bool = false) -> bool:
@@ -323,8 +406,8 @@ func get_wingspan_label() -> String:
 
 
 func get_current_clip_id() -> StringName:
-	var clips: Array[StringName] = ProceduralAnimator.get_all_clip_ids()
-	return clips[_clip_idx]
+	var clips: Array[StringName] = get_lab_clip_ids()
+	return clips[posmod(_clip_idx, clips.size())]
 
 
 func get_canonical_presets() -> Array[PlayerData]:

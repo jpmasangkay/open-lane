@@ -82,9 +82,32 @@ func _exit_tree() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		var key: InputEventKey = event as InputEventKey
-		if key.keycode == KEY_F4 and _shell_mode == MODE_DEV_SHOWCASE:
-			set_shell_mode(MODE_BUILDER)
-			get_viewport().set_input_as_handled()
+		if _shell_mode == MODE_DEV_SHOWCASE:
+			if key.keycode == KEY_F4:
+				set_shell_mode(MODE_BUILDER)
+				get_viewport().set_input_as_handled()
+			elif _rig_showcase != null and _rig_showcase.get_view_mode() == RigShowcaseController.VIEW_MODE_1P:
+				if key.keycode == KEY_BRACKETLEFT:
+					_on_anim_lab_clip_stepped(-1)
+					get_viewport().set_input_as_handled()
+				elif key.keycode == KEY_BRACKETRIGHT:
+					_on_anim_lab_clip_stepped(1)
+					get_viewport().set_input_as_handled()
+				elif key.keycode == KEY_SPACE:
+					_on_anim_lab_pause_toggled()
+					get_viewport().set_input_as_handled()
+				elif key.keycode == KEY_COMMA:
+					_on_anim_lab_scrub_frames(-1)
+					get_viewport().set_input_as_handled()
+				elif key.keycode == KEY_PERIOD:
+					_on_anim_lab_scrub_frames(1)
+					get_viewport().set_input_as_handled()
+				elif key.keycode == KEY_T:
+					_on_anim_lab_speed_toggled()
+					get_viewport().set_input_as_handled()
+				elif key.keycode == KEY_V:
+					_on_anim_lab_angle_cycled()
+					get_viewport().set_input_as_handled()
 
 
 func _process(delta: float) -> void:
@@ -318,6 +341,11 @@ func _connect_signals() -> void:
 		_showcase_hud.rig_flip_pressed.connect(_on_rig_flip_pressed)
 		_showcase_hud.rig_turntable_toggled.connect(_on_rig_turntable_toggled)
 		_showcase_hud.builder_mode_requested.connect(_on_builder_mode_requested)
+		_showcase_hud.anim_lab_clip_stepped.connect(_on_anim_lab_clip_stepped)
+		_showcase_hud.anim_lab_speed_toggled.connect(_on_anim_lab_speed_toggled)
+		_showcase_hud.anim_lab_pause_toggled.connect(_on_anim_lab_pause_toggled)
+		_showcase_hud.anim_lab_scrub_frames.connect(_on_anim_lab_scrub_frames)
+		_showcase_hud.anim_lab_angle_cycled.connect(_on_anim_lab_angle_cycled)
 
 	if _builder_ui != null:
 		_builder_ui.player_preview_updated.connect(_on_builder_player_updated)
@@ -475,6 +503,46 @@ func _on_rig_turntable_toggled() -> void:
 	if _rig_showcase == null:
 		return
 	_rig_showcase.toggle_turntable()
+	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
+
+
+func _on_anim_lab_clip_stepped(delta_idx: int) -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.step_animation_clip(delta_idx)
+	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
+
+
+func _on_anim_lab_speed_toggled() -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.toggle_anim_speed()
+	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
+
+
+func _on_anim_lab_pause_toggled() -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.toggle_anim_paused()
+	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
+
+
+func _on_anim_lab_scrub_frames(frame_delta: int) -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.scrub_anim_frames(frame_delta)
+	if _showcase_hud != null:
+		_showcase_hud.sync_rig_state(_rig_showcase)
+
+
+func _on_anim_lab_angle_cycled() -> void:
+	if _rig_showcase == null:
+		return
+	_rig_showcase.cycle_camera_angle()
 	if _showcase_hud != null:
 		_showcase_hud.sync_rig_state(_rig_showcase)
 

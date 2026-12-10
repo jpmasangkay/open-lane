@@ -81,9 +81,11 @@ func sync_skeleton_from_joints() -> void:
 
 	for i: int in range(JOINT_COUNT):
 		var joint: Node3D = _joint_nodes[i]
+		# Strictly lock all 16 bone scales to Vector3.ONE so parent squash/stretch never shears child limbs
+		joint.scale = Vector3.ONE
 		_skeleton.set_bone_pose_position(i, joint.position)
 		_skeleton.set_bone_pose_rotation(i, joint.quaternion)
-		_skeleton.set_bone_pose_scale(i, joint.scale)
+		_skeleton.set_bone_pose_scale(i, Vector3.ONE)
 
 	_skeleton.force_update_all_bone_transforms()
 	if _spine_attachment != null:

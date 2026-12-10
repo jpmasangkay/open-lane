@@ -1,8 +1,8 @@
 class_name BallRig
 extends Node3D
 ## Procedural low-poly basketball (safety orange with black seam channels + 2px outline)
-## and analytic 2-bone IK-lite solver snapping a PlayerRig's shoulder/elbow/wrist Node3D
-## chain cleanly onto the basketball during dribbles, crossovers, shots, layups, and dunks.
+## and analytic 2-bone IK-lite solver coupling a PlayerRig's shoulder/elbow/wrist Node3D
+## chain onto curved 3D dribble pockets, crossovers, shots, layups, passes, and dunks.
 
 const BALL_RADIUS_M: float = 0.120
 const BALL_ORANGE: Color = Color("#e86a17")
@@ -20,6 +20,19 @@ const MODE_LAYUP: StringName = &"LAYUP"
 const MODE_DUNK: StringName = &"DUNK"
 const MODE_PASS: StringName = &"PASS"
 
+# Shared timing checkpoints for builder_idle so BallRig and ProceduralAnimator stay locked 1:1
+const BUILDER_CYCLE_SEC: float = 7.20
+const BUILDER_T_DROP_START: float = 1.45
+const BUILDER_T_BOUNCE1_START: float = 1.72
+const BUILDER_T_BOUNCE2_START: float = 2.26
+const BUILDER_T_CROSS_OUT_START: float = 2.80
+const BUILDER_T_CROSS_BACK_START: float = 3.62
+const BUILDER_T_TUCK_START: float = 4.44
+const BUILDER_T_SETTLE_START: float = 5.10
+
+# Shared crossover split ratio (asymmetric NBA arcade hesitation cadence)
+const CROSSOVER_FIRST_HALF_FRAC: float = 0.4667 # 0.42s / 0.90s
+
 var _ball_mesh_instance: MeshInstance3D = null
 var _shadow_instance: MeshInstance3D = null
 var _ball_mat: ShaderMaterial = null
@@ -27,6 +40,7 @@ var _outline_mat: ShaderMaterial = null
 var _shadow_mat: ShaderMaterial = null
 var _triangle_count: int = 0
 var _spin_angle: float = 0.0
+var _spin_yaw: float = 0.35
 var _last_ik_applied: bool = false
 var _initialized: bool = false
 
@@ -71,7 +85,8 @@ func update_for_player(
 	visible = true
 	var m: CharacterMeshBuilder.RigMetrics = rig.get_metrics()
 	var dur: float = maxf(clip_duration_sec, 0.05)
-	var t_norm: float = fposmod(clip_time_sec, dur) / dur
+	var t_loop: float = fposmod(clip_time_sec, dur)
+	var t_norm: float = t_loop / dur
 	var hips: Node3D = rig.get_joint_by_index(CharacterMeshBuilder.BONE_HIPS)
 	var spine: Node3D = rig.get_joint_by_index(CharacterMeshBuilder.BONE_SPINE)
 	var rig_xf: Transform3D = rig.global_transform if rig.is_inside_tree() else rig.transform
@@ -95,236 +110,341 @@ func update_for_player(
 
 	match ball_mode:
 		MODE_HIP_HOLD:
-			var side_offset: Vector3 = rig_rot * Vector3(dom_sign * (m.chest_width * 0.54), 0.03 * m.h_scale, -0.15 * m.h_scale)
+			var side_offset: Vector3 = rig_rot * Vector3(dom_sign * (m.chest_width * 0.56), 0.04 * m.h_scale, -0.17 * m.h_scale)
 			ball_world = hips_world + side_offset
-			var hip_hand_pt: Vector3 = ball_world + rig_rot * Vector3(dom_sign * 0.088, 0.052, 0.015)
+			var hip_hand_pt: Vector3 = ball_world + rig_rot * Vector3(dom_sign * 0.095, 0.038, 0.025)
+			var hip_pole: Vector3 = Vector3(dom_sign * 0.72, -0.18, 0.67).normalized()
 			if dominant_left:
 				snap_left = true
 				target_l = hip_hand_pt
-				ik_blend_l = 0.86
+				ik_blend_l = 0.84
+				pole_l = hip_pole
 			else:
 				snap_right = true
 				target_r = hip_hand_pt
-				ik_blend_r = 0.86
+				ik_blend_r = 0.84
+				pole_r = hip_pole
 			_spin_angle = fmod(_spin_angle + 0.025, TAU)
+
 		MODE_BUILDER_IDLE:
-			# 6.4s loose street-2K Salem Ave driveway rhythm:
-			# 0.00..0.34 -> swagger hip cradle + gentle breathing bob
-			# 0.34..0.40 -> smooth drop off hip into waist pocket
-			# 0.40..0.55 -> crisp pocket-rhythm pound bounce on dominant side
-			# 0.55..0.72 -> casual front cross-pocket sweep bounce & catch back in dominant pocket
-			# 0.72..0.82 -> flick spin-tuck back onto hip
-			# 0.82..1.00 -> settled swagger hip cradle
-			var hip_ball_pos: Vector3 = hips_world + rig_rot * Vector3(dom_sign * (m.chest_width * 0.54), 0.03 * m.h_scale, -0.15 * m.h_scale)
-			var pocket_xz: Vector3 = rig_rot * Vector3(dom_sign * (m.shoulder_x + 0.14 * m.h_scale), 0.0, -0.34 * m.h_scale)
-			var pocket_high: Vector3 = Vector3(hips_world.x + pocket_xz.x, m.hip_y * 0.91, hips_world.z + pocket_xz.z)
-			var hand_pt_b: Vector3 = Vector3.ZERO
-			var hand_blend_b: float = 0.86
-			var use_off_hand: bool = false
-			if t_norm < 0.34:
-				var breathe_bob: float = sin(t_norm * TAU * 3.0) * 0.012 * m.h_scale
-				ball_world = hip_ball_pos + Vector3(0.0, breathe_bob, 0.0)
-				hand_pt_b = ball_world + rig_rot * Vector3(dom_sign * 0.088, 0.052, 0.015)
-				hand_blend_b = 0.86
-				_spin_angle = fmod(_spin_angle + 0.02, TAU)
-			elif t_norm < 0.40:
-				var drop_u: float = (t_norm - 0.34) / 0.06
-				var smooth_drop: float = drop_u * drop_u * (3.0 - 2.0 * drop_u)
-				ball_world = hip_ball_pos.lerp(pocket_high, smooth_drop)
-				hand_pt_b = ball_world + rig_rot * Vector3(dom_sign * lerpf(0.088, 0.015, smooth_drop), lerpf(0.052, BALL_RADIUS_M * 0.95, smooth_drop), lerpf(0.015, 0.01, smooth_drop))
-				hand_blend_b = 0.90
-				_spin_angle = fmod(_spin_angle + 0.08, TAU)
-			elif t_norm < 0.55:
-				var pound_u: float = (t_norm - 0.40) / 0.15
-				var h_norm: float = evaluate_pocket_dribble_height(pound_u)
-				var lat_ride: float = sin(pound_u * TAU) * 0.035 * m.h_scale
-				var lateral_off: Vector3 = rig_rot * Vector3(dom_sign * lat_ride, 0.0, 0.0)
-				var ball_y_b: float = lerpf(BALL_RADIUS_M, m.hip_y * 0.92, h_norm)
-				ball_world = Vector3(pocket_high.x + lateral_off.x, ball_y_b, pocket_high.z + lateral_off.z)
-				var hand_y_b: float = maxf(ball_y_b + BALL_RADIUS_M * 0.94, m.hip_y * 0.56)
-				hand_pt_b = Vector3(ball_world.x, hand_y_b, ball_world.z)
-				hand_blend_b = 0.92 if h_norm > 0.28 else 0.72
-				_spin_angle = fmod(_spin_angle + (0.28 if h_norm < 0.35 else 0.12), TAU)
-			elif t_norm < 0.72:
-				# Quick street-2K cross-pocket sweep across centerline & crisp pull back
-				var cx_u: float = (t_norm - 0.55) / 0.17
-				var h_cx: float = evaluate_pocket_dribble_height(cx_u)
-				var sway: float = cos(cx_u * TAU) # +1 dom -> -1 center-off -> +1 dom
-				var lat_x_cx: float = dom_sign * lerpf(-0.10 * m.h_scale, m.shoulder_x + 0.14 * m.h_scale, (sway + 1.0) * 0.5)
-				var fwd_z_cx: float = lerpf(-0.42 * m.h_scale, -0.34 * m.h_scale, (sway + 1.0) * 0.5)
-				var off_cx: Vector3 = rig_rot * Vector3(lat_x_cx, 0.0, fwd_z_cx)
-				var ball_y_cx: float = lerpf(BALL_RADIUS_M, m.hip_y * 0.88, h_cx)
-				ball_world = Vector3(hips_world.x + off_cx.x, ball_y_cx, hips_world.z + off_cx.z)
-				var hand_y_cx: float = maxf(ball_y_cx + BALL_RADIUS_M * 0.94, m.hip_y * 0.56)
-				hand_pt_b = Vector3(ball_world.x, hand_y_cx, ball_world.z)
-				use_off_hand = sway < -0.25
-				hand_blend_b = 0.90 if h_cx > 0.25 else 0.68
-				_spin_angle = fmod(_spin_angle + 0.26, TAU)
-			elif t_norm < 0.82:
-				var tuck_u: float = (t_norm - 0.72) / 0.10
-				var smooth_tuck: float = tuck_u * tuck_u * (3.0 - 2.0 * tuck_u)
-				var spin_lift: float = sin(smooth_tuck * PI) * 0.14 * m.h_scale
-				ball_world = pocket_high.lerp(hip_ball_pos, smooth_tuck) + Vector3(0.0, spin_lift, 0.0)
-				hand_pt_b = ball_world + rig_rot * Vector3(dom_sign * lerpf(0.015, 0.088, smooth_tuck), lerpf(BALL_RADIUS_M * 0.85, 0.052, smooth_tuck), lerpf(0.01, 0.015, smooth_tuck))
-				hand_blend_b = 0.88
-				_spin_angle = fmod(_spin_angle + 0.36, TAU)
+			# 7.20s alive-from-frame-1 Salem Ave driveway rhythm:
+			# 0.00..1.45s: Hip-cradle swagger + athletic sway & subtle hip-ball roll
+			# 1.45..1.72s: Smooth arc off hip into dominant dribble pocket
+			# 1.72..2.26s: Curved pocket bounce #1 (floor impact at 1.99s)
+			# 2.26..2.80s: Deeper curved pocket pound #2 (floor impact at 2.53s)
+			# 2.80..3.62s: Curved front cross-tap dominant -> off-hand (floor at 3.21s, smooth overlap hand-off)
+			# 3.62..4.44s: Curved front cross-tap off-hand -> dominant (floor at 4.03s, smooth overlap hand-off)
+			# 4.44..5.10s: Casual spin-tuck arc back up onto hip
+			# 5.10..7.20s: Relaxed weight-shift hip cradle settling cleanly back into loop start
+			var hip_ball_pos: Vector3 = hips_world + rig_rot * Vector3(
+				dom_sign * (m.chest_width * 0.56),
+				0.03 * m.h_scale,
+				-0.17 * m.h_scale
+			)
+			var pocket_ready: Vector3 = _compute_curved_dribble_ball_pos(hips_world, rig_rot, m, dom_sign, 0.0, 1.0)
+			var hip_pole_dom: Vector3 = Vector3(dom_sign * 0.72, -0.18, 0.67).normalized()
+			var drb_pole_dom: Vector3 = Vector3(dom_sign * 0.62, 0.05, 0.78).normalized()
+			var drb_pole_off: Vector3 = Vector3(-dom_sign * 0.62, 0.05, 0.78).normalized()
+
+			var dom_target: Vector3 = Vector3.ZERO
+			var dom_blend: float = 0.0
+			var off_target: Vector3 = Vector3.ZERO
+			var off_blend: float = 0.0
+
+			if t_loop < BUILDER_T_DROP_START:
+				var u_sway: float = t_loop / BUILDER_T_DROP_START
+				# Lively casual hip-cradle pop & roll across the opening weight shift
+				var roll_y: float = sin(u_sway * PI) * 0.085 * m.h_scale + sin(u_sway * TAU * 1.5) * 0.020 * m.h_scale
+				var roll_z: float = -sin(u_sway * PI) * 0.085 * m.h_scale
+				var roll_x: float = dom_sign * sin(u_sway * TAU) * 0.045 * m.h_scale
+				ball_world = hip_ball_pos + rig_rot * Vector3(roll_x, roll_y, roll_z)
+				dom_target = ball_world + rig_rot * Vector3(dom_sign * 0.095, 0.038, 0.025)
+				dom_blend = 0.84
+				_spin_angle = fmod(_spin_angle + 0.06, TAU)
+
+			elif t_loop < BUILDER_T_BOUNCE1_START:
+				var u_drop: float = (t_loop - BUILDER_T_DROP_START) / (BUILDER_T_BOUNCE1_START - BUILDER_T_DROP_START)
+				var s_drop: float = _smooth01(u_drop)
+				var drop_arc_z: float = -sin(s_drop * PI) * 0.06 * m.h_scale
+				ball_world = hip_ball_pos.lerp(pocket_ready, s_drop) + rig_rot * Vector3(0.0, sin(s_drop * PI) * 0.03 * m.h_scale, drop_arc_z)
+				dom_target = ball_world + rig_rot * Vector3(
+					dom_sign * lerpf(0.095, 0.042, s_drop),
+					lerpf(0.038, BALL_RADIUS_M * 0.96, s_drop),
+					lerpf(0.025, 0.035, s_drop)
+				)
+				dom_blend = 0.88
+				drb_pole_dom = hip_pole_dom.lerp(drb_pole_dom, s_drop).normalized()
+				_spin_angle = fmod(_spin_angle + 0.10, TAU)
+
+			elif t_loop < BUILDER_T_BOUNCE2_START:
+				var p1: float = (t_loop - BUILDER_T_BOUNCE1_START) / (BUILDER_T_BOUNCE2_START - BUILDER_T_BOUNCE1_START)
+				ball_world = _compute_curved_dribble_ball_pos(hips_world, rig_rot, m, dom_sign, p1, 0.96)
+				dom_target = _compute_curved_dribble_hand_pos(ball_world, hips_world, rig_rot, m, dom_sign, p1)
+				dom_blend = _evaluate_dribble_ik_envelope(p1)
+				_spin_angle = fmod(_spin_angle + 0.24, TAU)
+
+			elif t_loop < BUILDER_T_CROSS_OUT_START:
+				var p2: float = (t_loop - BUILDER_T_BOUNCE2_START) / (BUILDER_T_CROSS_OUT_START - BUILDER_T_BOUNCE2_START)
+				ball_world = _compute_curved_dribble_ball_pos(hips_world, rig_rot, m, dom_sign, p2, 1.08)
+				dom_target = _compute_curved_dribble_hand_pos(ball_world, hips_world, rig_rot, m, dom_sign, p2)
+				dom_blend = _evaluate_dribble_ik_envelope(p2)
+				_spin_angle = fmod(_spin_angle + 0.30, TAU)
+
+			elif t_loop < BUILDER_T_CROSS_BACK_START:
+				# Smooth curved cross-pocket tap: dominant side -> off-hand side (ZERO 1-frame snap!)
+				var cx1: float = (t_loop - BUILDER_T_CROSS_OUT_START) / (BUILDER_T_CROSS_BACK_START - BUILDER_T_CROSS_OUT_START)
+				var cross_out: Dictionary = _evaluate_curved_cross_transfer(hips_world, rig_rot, m, dom_sign, -dom_sign, cx1, 0.88)
+				ball_world = cross_out["ball"] as Vector3
+				dom_target = cross_out["src_hand"] as Vector3
+				dom_blend = float(cross_out["src_blend"])
+				off_target = cross_out["dst_hand"] as Vector3
+				off_blend = float(cross_out["dst_blend"])
+				_spin_angle = fmod(_spin_angle + 0.28, TAU)
+
+			elif t_loop < BUILDER_T_TUCK_START:
+				# Smooth curved cross-pocket return: off-hand side -> dominant side (ZERO 1-frame snap!)
+				var cx2: float = (t_loop - BUILDER_T_CROSS_BACK_START) / (BUILDER_T_TUCK_START - BUILDER_T_CROSS_BACK_START)
+				var cross_back: Dictionary = _evaluate_curved_cross_transfer(hips_world, rig_rot, m, -dom_sign, dom_sign, cx2, 0.90)
+				ball_world = cross_back["ball"] as Vector3
+				off_target = cross_back["src_hand"] as Vector3
+				off_blend = float(cross_back["src_blend"])
+				dom_target = cross_back["dst_hand"] as Vector3
+				dom_blend = float(cross_back["dst_blend"])
+				_spin_angle = fmod(_spin_angle + 0.28, TAU)
+
+			elif t_loop < BUILDER_T_SETTLE_START:
+				var u_tuck: float = (t_loop - BUILDER_T_TUCK_START) / (BUILDER_T_SETTLE_START - BUILDER_T_TUCK_START)
+				var s_tuck: float = _smooth01(u_tuck)
+				var spin_lift: float = sin(s_tuck * PI) * 0.13 * m.h_scale
+				var sweep_out: float = dom_sign * sin(s_tuck * PI) * 0.07 * m.h_scale
+				ball_world = pocket_ready.lerp(hip_ball_pos, s_tuck) + rig_rot * Vector3(sweep_out, spin_lift, 0.0)
+				dom_target = ball_world + rig_rot * Vector3(
+					dom_sign * lerpf(0.042, 0.095, s_tuck),
+					lerpf(BALL_RADIUS_M * 0.88, 0.038, s_tuck),
+					lerpf(0.035, 0.025, s_tuck)
+				)
+				dom_blend = 0.86
+				drb_pole_dom = drb_pole_dom.lerp(hip_pole_dom, s_tuck).normalized()
+				_spin_angle = fmod(_spin_angle + 0.34, TAU)
+
 			else:
-				var settle_bob: float = sin((t_norm - 0.82) * TAU * 2.5) * 0.010 * m.h_scale
-				ball_world = hip_ball_pos + Vector3(0.0, settle_bob, 0.0)
-				hand_pt_b = ball_world + rig_rot * Vector3(dom_sign * 0.088, 0.052, 0.015)
-				hand_blend_b = 0.86
-				_spin_angle = fmod(_spin_angle + 0.025, TAU)
-			var snap_to_left: bool = (not dominant_left) if use_off_hand else dominant_left
-			if snap_to_left:
-				snap_left = true
-				target_l = hand_pt_b
-				ik_blend_l = hand_blend_b
+				var u_set: float = (t_loop - BUILDER_T_SETTLE_START) / maxf(BUILDER_CYCLE_SEC - BUILDER_T_SETTLE_START, 0.01)
+				var settle_y: float = sin(u_set * TAU * 1.5) * 0.020 * m.h_scale
+				var settle_z: float = -sin(u_set * PI) * 0.032 * m.h_scale
+				ball_world = hip_ball_pos + rig_rot * Vector3(0.0, settle_y, settle_z)
+				dom_target = ball_world + rig_rot * Vector3(dom_sign * 0.095, 0.038, 0.025)
+				dom_blend = 0.84
+				drb_pole_dom = hip_pole_dom
+				_spin_angle = fmod(_spin_angle + 0.035, TAU)
+
+			if dominant_left:
+				if dom_blend > 0.01:
+					snap_left = true
+					target_l = dom_target
+					ik_blend_l = dom_blend
+					pole_l = drb_pole_dom
+				if off_blend > 0.01:
+					snap_right = true
+					target_r = off_target
+					ik_blend_r = off_blend
+					pole_r = drb_pole_off
 			else:
-				snap_right = true
-				target_r = hand_pt_b
-				ik_blend_r = hand_blend_b
+				if dom_blend > 0.01:
+					snap_right = true
+					target_r = dom_target
+					ik_blend_r = dom_blend
+					pole_r = drb_pole_dom
+				if off_blend > 0.01:
+					snap_left = true
+					target_l = off_target
+					ik_blend_l = off_blend
+					pole_l = drb_pole_off
+
 		MODE_DRIBBLE_POP:
-			# Snappy single hard driveway pound dribble (fast push-down -> crisp rebound -> hip catch!)
-			var hip_pos_p: Vector3 = hips_world + rig_rot * Vector3(dom_sign * (m.chest_width * 0.54), 0.03 * m.h_scale, -0.15 * m.h_scale)
-			var pop_xz: Vector3 = rig_rot * Vector3(dom_sign * (m.shoulder_x + 0.16 * m.h_scale), 0.0, -0.36 * m.h_scale)
-			var pop_top: Vector3 = Vector3(hips_world.x + pop_xz.x, m.hip_y * 0.92, hips_world.z + pop_xz.z)
+			# Snappy curved single hard driveway pound dribble (curved sweep forward -> rebound -> hip catch)
+			var hip_pos_p: Vector3 = hips_world + rig_rot * Vector3(dom_sign * (m.chest_width * 0.56), 0.03 * m.h_scale, -0.17 * m.h_scale)
+			var pop_pole: Vector3 = Vector3(dom_sign * 0.62, 0.05, 0.78).normalized()
 			var pop_hand: Vector3 = Vector3.ZERO
-			if t_norm < 0.72:
-				var pu: float = t_norm / 0.72
-				var p_h: float = evaluate_pocket_dribble_height(pu)
-				var by_p: float = lerpf(BALL_RADIUS_M, m.hip_y * 0.94, p_h)
-				var xy_mix: float = sin(pu * PI)
-				var base_p: Vector3 = hip_pos_p.lerp(pop_top, clampf(xy_mix * 1.4, 0.0, 1.0))
-				ball_world = Vector3(base_p.x, by_p, base_p.z)
-				pop_hand = Vector3(ball_world.x, maxf(by_p + BALL_RADIUS_M * 0.94, m.hip_y * 0.54), ball_world.z)
+			var pop_blend: float = 0.86
+			if t_norm < 0.74:
+				var pu: float = t_norm / 0.74
+				var curved_p: Vector3 = _compute_curved_dribble_ball_pos(hips_world, rig_rot, m, dom_sign, pu, 1.12)
+				var enter_w: float = _smooth01(clampf(pu / 0.16, 0.0, 1.0))
+				ball_world = hip_pos_p.lerp(curved_p, enter_w)
+				ball_world.y = curved_p.y if pu > 0.12 else lerpf(hip_pos_p.y, curved_p.y, enter_w)
+				pop_hand = _compute_curved_dribble_hand_pos(ball_world, hips_world, rig_rot, m, dom_sign, pu)
+				pop_blend = _evaluate_dribble_ik_envelope(pu)
 				_spin_angle = fmod(_spin_angle + 0.34, TAU)
 			else:
-				var rec_u: float = (t_norm - 0.72) / 0.28
-				var sr: float = rec_u * rec_u * (3.0 - 2.0 * rec_u)
-				ball_world = pop_top.lerp(hip_pos_p, sr)
-				pop_hand = ball_world + rig_rot * Vector3(dom_sign * 0.088, 0.052, 0.015)
+				var rec_u: float = (t_norm - 0.74) / 0.26
+				var sr: float = _smooth01(rec_u)
+				var pop_end: Vector3 = _compute_curved_dribble_ball_pos(hips_world, rig_rot, m, dom_sign, 1.0, 1.0)
+				ball_world = pop_end.lerp(hip_pos_p, sr) + Vector3(0.0, sin(sr * PI) * 0.08 * m.h_scale, 0.0)
+				pop_hand = ball_world + rig_rot * Vector3(dom_sign * 0.095, 0.038, 0.025)
+				pop_blend = 0.86
 				_spin_angle = fmod(_spin_angle + 0.16, TAU)
 			if dominant_left:
 				snap_left = true
 				target_l = pop_hand
-				ik_blend_l = 0.94
+				ik_blend_l = pop_blend
+				pole_l = pop_pole
 			else:
 				snap_right = true
 				target_r = pop_hand
-				ik_blend_r = 0.94
+				ik_blend_r = pop_blend
+				pole_r = pop_pole
+
 		MODE_DRIBBLE_R, MODE_DRIBBLE_L:
-			# Authentic NBA 2K pocket-dribble rhythm:
-			# Waist-high float/hang pocket (hand cushions & rides ball laterally with hips) ->
-			# fast wrist push-down acceleration -> crisp elastic hardwood rebound -> smooth catch!
+			# Curved 3D arcade-athletic dribble pocket:
+			# Ball sweeps forward/outward on push-down -> rebounds back & up into hip pocket
+			# as hips/knees pump in sync; IK yields smoothly at bounce bottom for crisp elbow/wrist snap!
 			var is_left: bool = ball_mode == MODE_DRIBBLE_L
 			var side_s: float = -1.0 if is_left else 1.0
-			var h_norm: float = evaluate_pocket_dribble_height(t_norm)
-			var low_y: float = BALL_RADIUS_M
-			var high_y: float = m.hip_y * 0.95
-			var ball_y: float = lerpf(low_y, high_y, h_norm)
-			# Subtle lateral pocket ride as hips shift weight during the hang phase
-			var pocket_ride_x: float = sin(t_norm * TAU) * 0.048 * m.h_scale
-			var pocket_ride_z: float = -cos(t_norm * TAU) * 0.025 * m.h_scale
-			var xz_offset: Vector3 = rig_rot * Vector3(side_s * (m.shoulder_x + 0.14 * m.h_scale + pocket_ride_x), 0.0, -0.34 * m.h_scale + pocket_ride_z)
-			ball_world = Vector3(hips_world.x + xz_offset.x, ball_y, hips_world.z + xz_offset.z)
-			# Hand rides slightly outside-top in pocket hang, then drives straight down on push
-			var hand_y: float = maxf(ball_y + BALL_RADIUS_M * 0.94, m.hip_y * 0.55)
-			var palm_side: float = side_s * lerpf(0.01, 0.042, h_norm)
-			var hand_pt: Vector3 = Vector3(ball_world.x, hand_y, ball_world.z) + rig_rot * Vector3(palm_side, 0.0, 0.015)
-			var dribble_ik: float = 0.95 if h_norm > 0.25 else 0.78
+			ball_world = _compute_curved_dribble_ball_pos(hips_world, rig_rot, m, side_s, t_norm, 1.0)
+			var hand_pt: Vector3 = _compute_curved_dribble_hand_pos(ball_world, hips_world, rig_rot, m, side_s, t_norm)
+			var dribble_ik: float = _evaluate_dribble_ik_envelope(t_norm)
+			var dribble_pole: Vector3 = Vector3(side_s * 0.62, 0.06, 0.78).normalized()
 			if is_left:
 				snap_left = true
 				target_l = hand_pt
 				ik_blend_l = dribble_ik
+				pole_l = dribble_pole
 			else:
 				snap_right = true
 				target_r = hand_pt
 				ik_blend_r = dribble_ik
-			_spin_angle = fmod(_spin_angle + (0.32 if h_norm < 0.35 else 0.14), TAU)
+				pole_r = dribble_pole
+			_spin_angle = fmod(_spin_angle + (0.36 if t_norm > 0.25 and t_norm < 0.72 else 0.16), TAU)
+
 		MODE_CROSSOVER:
-			# Authentic 2K pocket crossover: high hang on right -> fast violent cross-floor snap ->
-			# crisp rebound into left hang pocket -> mirror snap back!
-			var half_phase: float = fposmod(t_norm * 2.0, 1.0)
-			var going_left: bool = t_norm < 0.5
-			var h_cross: float = evaluate_pocket_dribble_height(half_phase)
-			# Non-linear lateral sweep: lingers in outer pocket hang, snaps violently across midline!
-			var smooth_sweep: float = half_phase * half_phase * (3.0 - 2.0 * half_phase)
-			var snap_sweep: float = clampf((half_phase - 0.20) / 0.56, 0.0, 1.0)
-			snap_sweep = snap_sweep * snap_sweep * (3.0 - 2.0 * snap_sweep)
-			var sweep_mix: float = lerpf(smooth_sweep, snap_sweep, 0.72)
-			var side_pos: float = lerpf(1.0, -1.0, sweep_mix) if going_left else lerpf(-1.0, 1.0, sweep_mix)
-			var ball_y: float = lerpf(BALL_RADIUS_M, m.hip_y * 0.91, h_cross)
-			var lat_x: float = side_pos * (m.shoulder_x + 0.16 * m.h_scale)
-			var fwd_z: float = lerpf(-0.46 * m.h_scale, -0.35 * m.h_scale, absf(side_pos))
-			var off: Vector3 = rig_rot * Vector3(lat_x, 0.0, fwd_z)
-			ball_world = Vector3(hips_world.x + off.x, ball_y, hips_world.z + off.z)
-			if side_pos >= 0.0:
-				snap_right = true
-				target_r = Vector3(ball_world.x, maxf(ball_y + BALL_RADIUS_M * 0.92, m.hip_y * 0.54), ball_world.z)
-				ik_blend_r = clampf(side_pos * 1.45, 0.22, 0.95)
+			# Asymmetric NBA Street / BallSZN crossover:
+			# Right->Left explosive low whip (0.00..0.467) -> hesitation pocket hang -> Left->Right whip back (0.467..1.00)
+			# Overlapping smooth hand-off blends guarantee ZERO 1-frame arm pops!
+			var going_left: bool = t_norm < CROSSOVER_FIRST_HALF_FRAC
+			var half_phase: float = (
+				t_norm / CROSSOVER_FIRST_HALF_FRAC
+				if going_left
+				else (t_norm - CROSSOVER_FIRST_HALF_FRAC) / maxf(1.0 - CROSSOVER_FIRST_HALF_FRAC, 0.01)
+			)
+			var src_s: float = 1.0 if going_left else -1.0
+			var dst_s: float = -src_s
+			var cx_data: Dictionary = _evaluate_curved_cross_transfer(hips_world, rig_rot, m, src_s, dst_s, half_phase, 1.0)
+			ball_world = cx_data["ball"] as Vector3
+			var src_hand: Vector3 = cx_data["src_hand"] as Vector3
+			var src_blend: float = float(cx_data["src_blend"])
+			var dst_hand: Vector3 = cx_data["dst_hand"] as Vector3
+			var dst_blend: float = float(cx_data["dst_blend"])
+			if going_left:
+				if src_blend > 0.01:
+					snap_right = true
+					target_r = src_hand
+					ik_blend_r = src_blend
+					pole_r = Vector3(0.58, 0.04, 0.81).normalized()
+				if dst_blend > 0.01:
+					snap_left = true
+					target_l = dst_hand
+					ik_blend_l = dst_blend
+					pole_l = Vector3(-0.58, 0.04, 0.81).normalized()
 			else:
-				snap_left = true
-				target_l = Vector3(ball_world.x, maxf(ball_y + BALL_RADIUS_M * 0.92, m.hip_y * 0.54), ball_world.z)
-				ik_blend_l = clampf(-side_pos * 1.45, 0.22, 0.95)
-			_spin_angle = fmod(_spin_angle + (0.38 if h_cross < 0.35 else 0.18), TAU)
+				if src_blend > 0.01:
+					snap_left = true
+					target_l = src_hand
+					ik_blend_l = src_blend
+					pole_l = Vector3(-0.58, 0.04, 0.81).normalized()
+				if dst_blend > 0.01:
+					snap_right = true
+					target_r = dst_hand
+					ik_blend_r = dst_blend
+					pole_r = Vector3(0.58, 0.04, 0.81).normalized()
+			_spin_angle = fmod(_spin_angle + 0.36, TAU)
+
 		MODE_SHOT:
+			# Textbook 1-motion NBA jump shot locked to exact apex_time_sec (0.550s):
+			# 0.00..0.15s -> ball dips down into low shooting-side waist/rib load pocket
+			# 0.15..0.35s -> gathers straight up shooting side to forehead set-point (elbow tucked under!)
+			# 0.35..0.55s -> drives smoothly to high release; guide hand peels off smoothly (0.36..0.46s),
+			#                shooting IK yields smoothly (0.45..0.53s) straight into held gooseneck follow-through!
 			var release_t: float = clampf(apex_time_sec, 0.35, dur * 0.85)
+			var catch_local: Vector3 = Vector3(0.08 * m.h_scale, 0.14 * m.h_scale, -0.34 * m.h_scale)
+			var dip_local: Vector3 = Vector3(0.11 * m.h_scale, 0.01 * m.h_scale, -0.35 * m.h_scale)
+			var set_local: Vector3 = Vector3(0.11 * m.h_scale, m.torso_h + m.head_h * 0.72, -0.26 * m.h_scale)
+			var release_local: Vector3 = Vector3(0.10 * m.h_scale, m.torso_h + m.head_h + m.upper_arm_len * 0.92, -0.27 * m.h_scale)
+
 			if clip_time_sec <= release_t:
-				var lift_u: float = clampf(clip_time_sec / maxf(release_t, 0.01), 0.0, 1.0)
-				# One-motion shot path: coils cleanly at chest pocket -> rises straight up forehead set point!
-				var smooth_u: float = lift_u * lift_u * (3.0 - 2.0 * lift_u)
-				var gather_local: Vector3 = Vector3(0.06 * m.h_scale, 0.14 * m.h_scale, -0.34 * m.h_scale)
-				var pocket_local: Vector3 = Vector3(0.08 * m.h_scale, m.torso_h + m.head_h * 0.96, -0.25 * m.h_scale)
-				var release_local: Vector3 = Vector3(0.09 * m.h_scale, m.torso_h + m.head_h + m.upper_arm_len * 0.74, -0.29 * m.h_scale)
-				var local_ball: Vector3 = gather_local.lerp(pocket_local, clampf(smooth_u * 1.42, 0.0, 1.0))
-				if smooth_u > 0.54:
-					local_ball = pocket_local.lerp(release_local, (smooth_u - 0.54) / 0.46)
+				var dip_end: float = release_t * 0.28 # ~0.154s
+				var set_end: float = release_t * 0.64 # ~0.352s
+				var local_ball: Vector3 = catch_local
+				if clip_time_sec <= dip_end:
+					var u0: float = _smooth01(clip_time_sec / maxf(dip_end, 0.01))
+					local_ball = catch_local.lerp(dip_local, u0)
+				elif clip_time_sec <= set_end:
+					var u1: float = _smooth01((clip_time_sec - dip_end) / maxf(set_end - dip_end, 0.01))
+					# Subtle outward-then-inward shooting-pocket gather arc
+					var arc_z: float = -sin(u1 * PI) * 0.04 * m.h_scale
+					local_ball = dip_local.lerp(set_local, u1) + Vector3(0.0, 0.0, arc_z)
+				else:
+					var u2: float = (clip_time_sec - set_end) / maxf(release_t - set_end, 0.01)
+					var fast_up: float = 1.0 - pow(1.0 - clampf(u2, 0.0, 1.0), 1.85)
+					local_ball = set_local.lerp(release_local, fast_up)
+
 				ball_world = spine_world + rig_rot * local_ball
-				snap_right = true
-				target_r = ball_world + rig_rot * Vector3(0.025, -BALL_RADIUS_M * 0.85, 0.045)
-				ik_blend_r = 0.92
-				# Tuck shooting elbow cleanly under the basketball (no chicken-wing flare!)
-				pole_r = Vector3(0.24, -0.82, -0.52).normalized()
-				snap_left = true
-				target_l = ball_world + rig_rot * Vector3(-BALL_RADIUS_M * 0.95, -0.02, 0.02)
-				ik_blend_l = clampf(1.0 - maxf(0.0, (smooth_u - 0.76) / 0.24), 0.0, 0.88)
-				pole_l = Vector3(-0.62, -0.58, 0.52).normalized()
+
+				# Shooting hand IK yields smoothly BEFORE 0.55s apex -> ZERO 1-frame snap into gooseneck!
+				var r_fade: float = 1.0 - _smoothstep(release_t * 0.80, release_t * 0.96, clip_time_sec)
+				if r_fade > 0.01:
+					snap_right = true
+					target_r = ball_world + rig_rot * Vector3(0.025, -BALL_RADIUS_M * 0.88, 0.045)
+					ik_blend_r = 0.86 * r_fade
+					# Anatomical tucked shooting elbow directly forward-down under ball
+					pole_r = Vector3(0.22, -0.68, -0.70).normalized()
+
+				# Guide hand peels smoothly off side of ball BEFORE apex (0.64..0.82 * release_t)
+				var l_fade: float = 1.0 - _smoothstep(release_t * 0.64, release_t * 0.82, clip_time_sec)
+				if l_fade > 0.01:
+					snap_left = true
+					target_l = ball_world + rig_rot * Vector3(-BALL_RADIUS_M * 0.96, -0.02, 0.02)
+					ik_blend_l = 0.84 * l_fade
+					pole_l = Vector3(-0.68, -0.50, 0.54).normalized()
 			else:
-				# Showcase post-release ballistic arc out of fingertips before clip loops
+				# Crisp high-arc ballistic shot launch from exact fingertips with backspin
 				var air_t: float = clip_time_sec - release_t
-				var release_origin: Vector3 = spine_world + rig_rot * Vector3(0.09 * m.h_scale, m.torso_h + m.head_h + m.upper_arm_len * 0.74, -0.29 * m.h_scale)
-				var launch_vel: Vector3 = rig_rot * Vector3(0.0, 3.6, -2.8)
+				var release_origin: Vector3 = spine_world + rig_rot * release_local
+				var launch_vel: Vector3 = rig_rot * Vector3(0.0, 4.1, -2.9)
 				ball_world = release_origin + launch_vel * air_t + Vector3(0.0, -4.9 * air_t * air_t, 0.0)
 				ball_world.y = maxf(BALL_RADIUS_M, ball_world.y)
-				_spin_angle = fmod(_spin_angle - 0.45, TAU)
+				_spin_angle = fmod(_spin_angle - 0.48, TAU)
+
 		MODE_LAYUP:
 			var wr_r: Node3D = rig.get_joint_by_index(CharacterMeshBuilder.BONE_WRIST_R)
 			var hand_world: Vector3 = wr_r.global_position if rig.is_inside_tree() else (rig_xf * m.joint_rest_globals[CharacterMeshBuilder.BONE_WRIST_R])
 			ball_world = hand_world + rig_rot * Vector3(0.0, BALL_RADIUS_M * 0.85, -0.06)
 			snap_right = true
-			target_r = ball_world + rig_rot * Vector3(0.0, -BALL_RADIUS_M * 0.9, 0.03)
-			ik_blend_r = 0.85
-			pole_r = Vector3(0.32, -0.78, -0.54).normalized()
+			target_r = ball_world + rig_rot * Vector3(0.0, -BALL_RADIUS_M * 0.90, 0.03)
+			ik_blend_r = 0.78
+			pole_r = Vector3(0.28, -0.66, -0.70).normalized()
+
 		MODE_DUNK:
 			var wr_r: Node3D = rig.get_joint_by_index(CharacterMeshBuilder.BONE_WRIST_R)
 			var hand_world: Vector3 = wr_r.global_position if rig.is_inside_tree() else (rig_xf * m.joint_rest_globals[CharacterMeshBuilder.BONE_WRIST_R])
 			ball_world = hand_world + rig_rot * Vector3(0.02, BALL_RADIUS_M * 0.75, -0.09)
 			snap_right = true
-			target_r = ball_world + rig_rot * Vector3(0.0, -BALL_RADIUS_M * 0.8, 0.05)
-			ik_blend_r = 0.90
-			pole_r = Vector3(0.45, -0.62, 0.64).normalized()
+			target_r = ball_world + rig_rot * Vector3(0.0, -BALL_RADIUS_M * 0.80, 0.05)
+			ik_blend_r = 0.82
+			pole_r = Vector3(0.45, -0.58, 0.68).normalized()
+
 		MODE_PASS:
 			var push_u: float = AnimKeyframeData.evaluate_ease(AnimKeyframeData.EaseProfile.SNAP_OUT, clampf(t_norm / 0.40, 0.0, 1.0)) if t_norm < 0.40 else (1.0 - clampf((t_norm - 0.55) / 0.45, 0.0, 1.0))
-			var local_p: Vector3 = Vector3(0.0, m.torso_h * 0.56, lerpf(-0.30, -0.78, push_u) * m.h_scale)
+			var local_p: Vector3 = Vector3(0.0, m.torso_h * 0.56, lerpf(-0.30, -0.76, push_u) * m.h_scale)
 			ball_world = spine_world + rig_rot * local_p
+			var pass_blend: float = 0.86 * (1.0 - _smoothstep(0.34, 0.46, t_norm) * 0.45)
 			snap_left = true
 			snap_right = true
 			target_l = ball_world + rig_rot * Vector3(-BALL_RADIUS_M * 0.95, 0.0, 0.04)
 			target_r = ball_world + rig_rot * Vector3(BALL_RADIUS_M * 0.95, 0.0, 0.04)
-			ik_blend_l = 0.90
-			ik_blend_r = 0.90
-			pole_l = Vector3(-0.74, -0.44, 0.50).normalized()
-			pole_r = Vector3(0.74, -0.44, 0.50).normalized()
+			ik_blend_l = pass_blend
+			ik_blend_r = pass_blend
+			pole_l = Vector3(-0.74, -0.34, 0.58).normalized()
+			pole_r = Vector3(0.74, -0.34, 0.58).normalized()
 
 	if snap_left and ik_blend_l > 0.01:
 		solve_arm_ik_lite(rig, true, target_l, ik_blend_l, pole_l)
@@ -341,7 +461,7 @@ func update_for_player(
 	else:
 		position = ball_world
 	if _ball_mesh_instance != null:
-		_ball_mesh_instance.rotation = Vector3(_spin_angle, 0.35, 0.0)
+		_ball_mesh_instance.rotation = Vector3(_spin_angle, _spin_yaw, 0.0)
 	if _shadow_instance != null:
 		var floor_drop: float = maxf(0.0, ball_world.y - BALL_RADIUS_M)
 		var sh_s: float = clampf(1.0 - floor_drop * 0.25, 0.35, 1.0)
@@ -352,24 +472,127 @@ func update_for_player(
 
 
 static func evaluate_pocket_dribble_height(raw_phase: float) -> float:
-	## Authentic NBA 2K basketball pocket-dribble curve on phase in [0, 1]:
-	## 0.00..0.28 -> waist-high float/hang pocket (hand cushions & rides ball laterally)
-	## 0.28..0.50 -> fast wrist push-down acceleration straight into the hardwood (0.0 at 0.50)
-	## 0.50..0.74 -> crisp elastic rebound snap decelerating under gravity up into pocket
-	## 0.74..1.00 -> soft pocket cushion catch settling back into hang
+	## Lively arcade-athletic basketball pocket-dribble vertical curve on phase in [0, 1]:
+	## 0.00..0.24 -> fluid hip-pocket cushion & float arc peaking at 0.14 (never a flat frozen shelf!)
+	## 0.24..0.50 -> accelerating wrist/elbow push-down into hardwood (0.00 at exact 0.50)
+	## 0.50..0.76 -> crisp elastic floor rebound rising into catching pocket (>= 0.96 at 0.76)
+	## 0.76..1.00 -> weighted pocket absorption curving smoothly into next load
 	var p: float = fposmod(raw_phase, 1.0)
-	if p < 0.28:
-		var u_hang: float = p / 0.28
-		return 0.96 + 0.04 * sin(u_hang * PI)
+	if p < 0.24:
+		var u_hang: float = p / 0.24
+		# Smooth arc: 0.87 -> 1.00 (at p=0.135) -> 0.94 (at p=0.24)
+		var s: float = sin(u_hang * PI * 0.86)
+		return 0.87 + 0.13 * s
 	if p < 0.50:
-		var u_down: float = (p - 0.28) / 0.22
-		return 0.96 * (1.0 - pow(u_down, 1.90))
-	if p < 0.74:
-		var u_up: float = (p - 0.50) / 0.24
-		return 1.0 - pow(1.0 - u_up, 2.35)
-	var u_ride: float = (p - 0.74) / 0.26
-	var s_ride: float = u_ride * u_ride * (3.0 - 2.0 * u_ride)
-	return 1.0 - 0.04 * s_ride
+		var u_down: float = (p - 0.24) / 0.26
+		return 0.94 * (1.0 - pow(u_down, 1.80))
+	if p < 0.76:
+		var u_up: float = (p - 0.50) / 0.26
+		return 0.975 * (1.0 - pow(1.0 - u_up, 2.25))
+	var u_ride: float = (p - 0.76) / 0.24
+	var s_ride: float = _smooth01(u_ride)
+	return lerpf(0.975, 0.87, s_ride)
+
+
+static func _compute_curved_dribble_ball_pos(
+	hips_world: Vector3,
+	rig_rot: Basis,
+	m: CharacterMeshBuilder.RigMetrics,
+	side_s: float,
+	phase: float,
+	intensity: float = 1.0
+) -> Vector3:
+	## True 3D curved dribble pocket trajectory (crescent/teardrop loop in BOTH XY and YZ planes):
+	## - Pocket catch/load (p=0.76..1.00..0.22): ball sweeps BACK & OUT into hip pocket (z ~ -0.25m, x wide)
+	## - Push-down (p=0.22..0.50): ball drives FORWARD & SLIGHTLY INWARD (z ~ -0.45m) ahead of foot
+	## - Elastic rebound (p=0.50..0.76): ball curves UP & BACK into rising catching hand
+	var p: float = fposmod(phase, 1.0)
+	var h_norm: float = evaluate_pocket_dribble_height(p)
+	var low_y: float = BALL_RADIUS_M
+	var high_y: float = m.hip_y * (0.94 if intensity >= 1.0 else 0.91)
+	var ball_y: float = lerpf(low_y, high_y, h_norm)
+
+	# Forward-back crescent sweep: pocket back (-0.25) -> forward push impact (-0.45) -> curved return
+	var push_fwd: float = 0.5 - 0.5 * cos(p * TAU) # 0.0 at p=0/1 (hip pocket), 1.0 at p=0.5 (floor impact)
+	var arc_skew: float = sin(p * TAU) # +1 during push-down (p=0.25), -1 during rebound (p=0.75) -> real open 2D loop!
+	var pocket_x: float = m.shoulder_x + (0.145 + 0.085 * arc_skew * intensity - 0.045 * push_fwd * intensity) * m.h_scale
+	var pocket_z: float = (-0.255 - 0.195 * push_fwd * intensity - 0.045 * arc_skew * intensity) * m.h_scale
+	var xz_offset: Vector3 = rig_rot * Vector3(side_s * pocket_x, 0.0, pocket_z)
+	return Vector3(hips_world.x + xz_offset.x, ball_y, hips_world.z + xz_offset.z)
+
+
+static func _compute_curved_dribble_hand_pos(
+	ball_world: Vector3,
+	hips_world: Vector3,
+	rig_rot: Basis,
+	m: CharacterMeshBuilder.RigMetrics,
+	side_s: float,
+	phase: float
+) -> Vector3:
+	## Hand rides outside-top of ball through pocket cushion, then drives deeply along a curved
+	## follow-through arc down to ~0.62*hip_y (never brick-walled high up as a stiff hanging stick!).
+	var p: float = fposmod(phase, 1.0)
+	var h_norm: float = evaluate_pocket_dribble_height(p)
+	var follow_depth_y: float = lerpf(m.hip_y * 0.62, m.hip_y * 0.99, clampf(h_norm * 1.12, 0.0, 1.0))
+	var hand_y: float = maxf(ball_world.y + BALL_RADIUS_M * 0.92, follow_depth_y)
+	# Hand wraps slightly outside-back in pocket hang, then rolls over top-front on push snap
+	var palm_side: float = side_s * lerpf(0.015, 0.068, h_norm)
+	var palm_z: float = lerpf(-0.025, 0.032, h_norm)
+	return Vector3(ball_world.x, hand_y, ball_world.z) + rig_rot * Vector3(palm_side, 0.0, palm_z)
+
+
+static func _evaluate_dribble_ik_envelope(phase: float) -> float:
+	## Smoothly couples hand onto ball during pocket ride & push initiation (0.90),
+	## then eases smoothly down to 0.42 right at floor bounce so elbow extension + wrist snap read cleanly!
+	var p: float = fposmod(phase, 1.0)
+	var dist_impact: float = absf(p - 0.50)
+	var impact_release: float = 1.0 - _smoothstep(0.03, 0.14, dist_impact)
+	return lerpf(0.90, 0.42, impact_release)
+
+
+static func _evaluate_curved_cross_transfer(
+	hips_world: Vector3,
+	rig_rot: Basis,
+	m: CharacterMeshBuilder.RigMetrics,
+	src_side: float,
+	dst_side: float,
+	phase: float,
+	width_scale: float = 1.0
+) -> Dictionary:
+	## Continuous curved cross-body bounce from src_side (-1/+1) to dst_side (+1/-1) with
+	## overlapping smooth hand-off IK blends (ZERO 1-frame hand teleports!).
+	var p: float = clampf(phase, 0.0, 1.0)
+	var h_norm: float = evaluate_pocket_dribble_height(p)
+	var ball_y: float = lerpf(BALL_RADIUS_M, m.hip_y * 0.89, h_norm)
+
+	# Hesitate wide in src pocket (0.00..0.24), whip rapidly across midline (0.24..0.72), settle wide in dst pocket
+	var sweep_u: float = _smoothstep(0.16, 0.78, p)
+	var side_pos: float = lerpf(src_side, dst_side, sweep_u)
+	var max_w: float = (m.shoulder_x + 0.19 * m.h_scale) * width_scale
+	var lat_x: float = side_pos * max_w
+	# Deep forward-arcing V in front of knees so ball sweeps forward as it crosses center!
+	var center_cross: float = 1.0 - absf(side_pos)
+	var fwd_z: float = (-0.28 - 0.22 * center_cross) * m.h_scale
+	var off: Vector3 = rig_rot * Vector3(lat_x, 0.0, fwd_z)
+	var ball_world: Vector3 = Vector3(hips_world.x + off.x, ball_y, hips_world.z + off.z)
+
+	# Source hand stays coupled through push & follows through cleanly to midline, then fades smoothly out (0.34..0.54)
+	var src_blend: float = 0.88 * (1.0 - _smoothstep(0.32, 0.54, p))
+	var src_hand_y: float = maxf(ball_y + BALL_RADIUS_M * 0.90, lerpf(m.hip_y * 0.60, m.hip_y * 0.95, h_norm))
+	var src_hand: Vector3 = Vector3(ball_world.x, src_hand_y, ball_world.z) + rig_rot * Vector3(src_side * 0.045, 0.0, 0.02)
+
+	# Destination hand fades smoothly in (0.48..0.68) as ball rebounds up into catching pocket
+	var dst_blend: float = 0.88 * _smoothstep(0.48, 0.68, p)
+	var dst_hand_y: float = maxf(ball_y + BALL_RADIUS_M * 0.90, lerpf(m.hip_y * 0.62, m.hip_y * 0.95, h_norm))
+	var dst_hand: Vector3 = Vector3(ball_world.x, dst_hand_y, ball_world.z) + rig_rot * Vector3(dst_side * 0.045, 0.0, 0.02)
+
+	return {
+		"ball": ball_world,
+		"src_hand": src_hand,
+		"src_blend": src_blend,
+		"dst_hand": dst_hand,
+		"dst_blend": dst_blend,
+	}
 
 
 static func solve_arm_ik_lite(
@@ -379,9 +602,15 @@ static func solve_arm_ik_lite(
 	blend: float = 1.0,
 	pole_override: Vector3 = Vector3.ZERO
 ) -> void:
-	## Analytic 2-bone IK solver directly adjusting the authoritative shoulder & elbow Node3D joints.
+	## Analytic 2-bone IK solver adjusting shoulder & elbow Node3D joints with strict
+	## anatomical +X hinge orientation (hinge_x = bend_out.cross(dir)), guaranteeing
+	## ZERO 180-degree forearm twist and preserving procedural wrist flexion direction.
 	if rig == null or not rig.is_inside_tree():
 		return
+	var w: float = clampf(blend, 0.0, 1.0)
+	if w <= 0.001:
+		return
+
 	var b_sh: int = CharacterMeshBuilder.BONE_SHOULDER_L if is_left else CharacterMeshBuilder.BONE_SHOULDER_R
 	var b_el: int = CharacterMeshBuilder.BONE_ELBOW_L if is_left else CharacterMeshBuilder.BONE_ELBOW_R
 	var b_wr: int = CharacterMeshBuilder.BONE_WRIST_L if is_left else CharacterMeshBuilder.BONE_WRIST_R
@@ -398,7 +627,7 @@ static func solve_arm_ik_lite(
 	if l1 <= 0.01 or l2 <= 0.01:
 		return
 
-	# Convert target into shoulder parent's (spine) local space for rock-solid numeric precision
+	# Convert target into spine local space for precision
 	var inv_parent: Transform3D = spine_parent.global_transform.affine_inverse()
 	var sh_local: Vector3 = sh.position
 	var tgt_local: Vector3 = inv_parent * world_target
@@ -412,15 +641,16 @@ static func solve_arm_ik_lite(
 	var dist: float = clampf(raw_dist, min_reach, max_reach)
 	var dir: Vector3 = to_tgt / raw_dist
 
-	# Outward-athletic elbow pole (never inverts inward or clips forearm through ribcage!)
-	var pole_hint: Vector3 = pole_override.normalized() if pole_override.length_squared() > 0.01 else Vector3(-0.68 if is_left else 0.68, -0.30, 0.66).normalized()
-	var bend_plane_n: Vector3 = dir.cross(pole_hint)
-	if bend_plane_n.length_squared() < 1e-5:
-		bend_plane_n = dir.cross(Vector3.UP)
-	bend_plane_n = bend_plane_n.normalized()
-	var bend_out: Vector3 = bend_plane_n.cross(dir).normalized()
-	if bend_out.dot(pole_hint) < 0.0:
-		bend_out = -bend_out
+	# Project outward-athletic elbow pole strictly perpendicular to dir -> anatomical bend_out
+	var pole_hint: Vector3 = pole_override.normalized() if pole_override.length_squared() > 0.01 else Vector3(-0.62 if is_left else 0.62, -0.10, 0.78).normalized()
+	var bend_out: Vector3 = pole_hint - dir * pole_hint.dot(dir)
+	if bend_out.length_squared() < 1e-5:
+		var fb: Vector3 = Vector3.BACK if absf(dir.z) < 0.85 else Vector3.DOWN
+		bend_out = fb - dir * fb.dot(dir)
+	bend_out = bend_out.normalized()
+
+	# CRITICAL: bend_out x dir yields anatomical +X hinge axis (zero 180-deg forearm inversion!)
+	var hinge_x: Vector3 = bend_out.cross(dir).normalized()
 
 	var cos_a: float = clampf((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist), -1.0, 1.0)
 	var sin_a: float = sqrt(maxf(0.0, 1.0 - cos_a * cos_a))
@@ -429,28 +659,42 @@ static func solve_arm_ik_lite(
 	var clamped_tgt: Vector3 = sh_local + dir * dist
 	var lower_dir: Vector3 = (clamped_tgt - elbow_local).normalized()
 
-	# Align shoulder's -Y axis with upper_dir, and elbow's -Y axis with lower_dir
-	var sh_basis_target: Basis = _basis_from_neg_y(upper_dir, bend_plane_n)
-	var sh_q_target: Quaternion = sh_basis_target.get_rotation_quaternion()
-	sh.quaternion = sh.quaternion.slerp(sh_q_target, clampf(blend, 0.0, 1.0))
+	# Shortest-arc slerp on shoulder & elbow preserving clean anatomical +X hinge alignment
+	var sh_basis_target: Basis = _basis_from_neg_y(upper_dir, hinge_x)
+	var sh_q_target: Quaternion = sh_basis_target.get_rotation_quaternion().normalized()
+	if sh.quaternion.dot(sh_q_target) < 0.0:
+		sh_q_target = -sh_q_target
+	sh.quaternion = sh.quaternion.slerp(sh_q_target, w).normalized()
 
 	var lower_in_sh: Vector3 = (sh.quaternion.inverse() * lower_dir).normalized()
-	var pole_in_sh: Vector3 = (sh.quaternion.inverse() * bend_plane_n).normalized()
-	var el_basis_target: Basis = _basis_from_neg_y(lower_in_sh, pole_in_sh)
-	var el_q_target: Quaternion = el_basis_target.get_rotation_quaternion()
-	el.quaternion = el.quaternion.slerp(el_q_target, clampf(blend, 0.0, 1.0))
+	var hinge_in_sh: Vector3 = (sh.quaternion.inverse() * hinge_x).normalized()
+	var el_basis_target: Basis = _basis_from_neg_y(lower_in_sh, hinge_in_sh)
+	var el_q_target: Quaternion = el_basis_target.get_rotation_quaternion().normalized()
+	if el.quaternion.dot(el_q_target) < 0.0:
+		el_q_target = -el_q_target
+	el.quaternion = el.quaternion.slerp(el_q_target, w).normalized()
 
 
-static func _basis_from_neg_y(neg_y_dir: Vector3, hint_axis: Vector3) -> Basis:
+static func _basis_from_neg_y(neg_y_dir: Vector3, x_hint: Vector3) -> Basis:
 	var y_axis: Vector3 = (-neg_y_dir).normalized()
-	var x_axis: Vector3 = hint_axis - y_axis * hint_axis.dot(y_axis)
+	var x_axis: Vector3 = x_hint - y_axis * x_hint.dot(y_axis)
 	if x_axis.length_squared() < 1e-5:
 		var fallback: Vector3 = Vector3.RIGHT if absf(y_axis.x) < 0.85 else Vector3.FORWARD
-		x_axis = fallback.cross(y_axis)
+		x_axis = fallback - y_axis * fallback.dot(y_axis)
 	x_axis = x_axis.normalized()
 	var z_axis: Vector3 = x_axis.cross(y_axis).normalized()
 	x_axis = y_axis.cross(z_axis).normalized()
 	return Basis(x_axis, y_axis, z_axis).orthonormalized()
+
+
+static func _smooth01(u: float) -> float:
+	var c: float = clampf(u, 0.0, 1.0)
+	return c * c * (3.0 - 2.0 * c)
+
+
+static func _smoothstep(edge0: float, edge1: float, x: float) -> float:
+	var t: float = clampf((x - edge0) / maxf(edge1 - edge0, 0.0001), 0.0, 1.0)
+	return t * t * (3.0 - 2.0 * t)
 
 
 func _ensure_initialized() -> void:

@@ -58,6 +58,7 @@ func _run_all_tests() -> void:
 	_test_split_body_and_living_builder_idle()
 	_test_velocity_driven_locomotion()
 	_test_phase2c5_biomechanics_and_springs()
+	_test_phase2c6_zero_stretch_curved_dribble_and_lab()
 	await _test_led_glyph_label(is_live_gpu)
 	await _test_rail_builder_jargon_and_live_gpu_budgets(is_live_gpu)
 
@@ -102,7 +103,7 @@ func _scan_banned_assets(dir_path: String, violations: PackedStringArray, depth:
 	dir.list_dir_begin()
 	var entry: String = dir.get_next()
 	while not entry.is_empty():
-		if entry == "." or entry == ".." or entry == ".godot" or entry == ".git":
+		if entry == "." or entry == ".." or entry == ".godot" or entry == ".git" or entry == "captures":
 			entry = dir.get_next()
 			continue
 		var full_path: String = dir_path.path_join(entry)
@@ -525,6 +526,127 @@ func _test_phase2c5_biomechanics_and_springs() -> void:
 	anim.free()
 	ball.free()
 	rig.free()
+
+
+func _test_phase2c6_zero_stretch_curved_dribble_and_lab() -> void:
+	print("[4.6/6] Phase 2C.6 Zero-Stretch Bone Lock, Curved Dribble & Dev Animation Lab")
+	var rig: PlayerRig = PlayerRig.new()
+	var anim: ProceduralAnimator = ProceduralAnimator.new()
+	var ball: BallRig = BallRig.new()
+	root.add_child(rig)
+	root.add_child(ball)
+	root.add_child(anim)
+
+	var key_data: PlayerData = RigShowcaseController.build_canonical_showcase_roster()[0]
+	rig.position = Vector3.ZERO
+	rig.rotation = Vector3.ZERO
+	rig.apply_player_data(key_data)
+	anim.bind_rig(rig, ball)
+	anim.set_force_loop(true)
+
+	# 1) Strictly verify ALL 16 Skeleton3D bone pose scales + joint scales stay Vector3.ONE across EVERY clip!
+	var all_clips: Array[StringName] = ProceduralAnimator.get_all_clip_ids()
+	for ext_id: StringName in ProceduralAnimator.get_extended_clip_ids():
+		if not all_clips.has(ext_id):
+			all_clips.append(ext_id)
+	var skel: Skeleton3D = rig.get_skeleton()
+	var max_scale_err: float = 0.0
+	var worst_scale_clip: StringName = &""
+	var dt60: float = 1.0 / 60.0
+	for cid: StringName in all_clips:
+		var clip: AnimClipData = ProceduralAnimator.get_clip(cid)
+		if clip == null:
+			continue
+		anim.play(cid, 0.0)
+		var steps: int = clampi(int(ceil(clip.duration_sec / dt60)), 12, 96)
+		for s_i: int in range(steps):
+			anim.step(dt60)
+			for b_i: int in range(PlayerRig.JOINT_COUNT):
+				var j_scale: Vector3 = rig.get_joint_by_index(b_i).scale
+				var b_scale: Vector3 = skel.get_bone_pose_scale(b_i)
+				var err: float = maxf(j_scale.distance_to(Vector3.ONE), b_scale.distance_to(Vector3.ONE))
+				if err > max_scale_err:
+					max_scale_err = err
+					worst_scale_clip = cid
+	_check(
+		max_scale_err <= 0.0001,
+		"all 16 Skeleton3D bone & joint scales strictly Vector3.ONE across all %d clips (max_err=%.6f on %s)" % [
+			all_clips.size(), max_scale_err, String(worst_scale_clip)
+		]
+	)
+
+	# 2) Verify curved 3D pocket dribble (non-piston Z depth sweep) & anatomical +X elbow hinge (no 180 deg IK flip)
+	anim.play(&"dribble_r", 0.0)
+	var drb_clip: AnimClipData = ProceduralAnimator.get_clip(&"dribble_r")
+	var drb_steps: int = int(ceil((drb_clip.duration_sec * 2.0) / dt60))
+	var min_ball_z: float = 999.0
+	var max_ball_z: float = -999.0
+	var min_elbow_x: float = 999.0
+	var max_elbow_x: float = -999.0
+	var min_hips_y: float = 999.0
+	var max_hips_y: float = -999.0
+	for s_i: int in range(drb_steps):
+		anim.step(dt60)
+		if s_i < 6:
+			continue
+		var bp: Vector3 = ball.global_position
+		min_ball_z = minf(min_ball_z, bp.z)
+		max_ball_z = maxf(max_ball_z, bp.z)
+		var el_x: float = rad_to_deg(rig.get_joint(&"elbow_r").rotation.x)
+		min_elbow_x = minf(min_elbow_x, el_x)
+		max_elbow_x = maxf(max_elbow_x, el_x)
+		var hy: float = rig.get_joint(&"hips").position.y
+		min_hips_y = minf(min_hips_y, hy)
+		max_hips_y = maxf(max_hips_y, hy)
+	var ball_span_z: float = max_ball_z - min_ball_z
+	var hips_bob: float = max_hips_y - min_hips_y
+	_check(
+		ball_span_z >= 0.14 and min_elbow_x >= 5.0 and (max_elbow_x - min_elbow_x) >= 25.0 and hips_bob >= 0.08,
+		"curved 3D dribble_r & anatomical IK verified (ball_span_z=%.3fm, elbow_r=[%.1f..%.1f] deg, hips_bob=%.3fm)" % [
+			ball_span_z, min_elbow_x, max_elbow_x, hips_bob
+		]
+	)
+
+	root.remove_child(anim)
+	root.remove_child(ball)
+	root.remove_child(rig)
+	anim.free()
+	ball.free()
+	rig.free()
+
+	# 3) Verify [F4] Dev Sandbox Animation Lab controls (step, slow-mo, pause/scrub, camera angle, builder reset)
+	var showcase: RigShowcaseController = RigShowcaseController.new()
+	root.add_child(showcase)
+	showcase.set_builder_mode(false)
+	showcase.set_view_mode(RigShowcaseController.VIEW_MODE_1P)
+	showcase.play_clip(&"dribble_r")
+	var next_c: StringName = showcase.step_animation_clip(1)
+	var prev_c: StringName = showcase.step_animation_clip(-1)
+	var spd_slow: float = showcase.toggle_anim_speed()
+	var paused_on: bool = showcase.toggle_anim_paused()
+	var t_before: float = showcase.get_hero_animator().get_current_time_sec()
+	var t_after: float = showcase.scrub_anim_frames(3)
+	var ang_1: String = showcase.cycle_camera_angle(true)
+	var ang_2: String = showcase.cycle_camera_angle(true)
+	showcase.set_builder_mode(true)
+	var lab_ok: bool = (
+		next_c != &"dribble_r"
+		and prev_c == &"dribble_r"
+		and is_equal_approx(spd_slow, 0.25)
+		and paused_on
+		and not is_equal_approx(t_before, t_after)
+		and ang_1 != ang_2
+		and not showcase.is_anim_slow_mo()
+		and not showcase.is_anim_paused()
+	)
+	_check(
+		lab_ok,
+		"Dev Sandbox Animation Lab controls (step/0.25x/pause/scrub/angle/builder-reset) verified (angles=%s->%s)" % [
+			ang_1, ang_2
+		]
+	)
+	root.remove_child(showcase)
+	showcase.free()
 
 
 func _measure_ankle_pitch_range_deg(rig: PlayerRig, anim: ProceduralAnimator, clip_id: StringName) -> float:
