@@ -1,10 +1,15 @@
 class_name CharacterMeshBuilder
 extends RefCounted
-## Procedural sculpted Athletic Street-2K low-poly basketball character mesh generator.
-## Builds a SINGLE rigid-weighted ArrayMesh driven by a 17-bone internal Skeleton3D (<= 4 draw
-## calls per player total including outline next_pass, 5x7 jersey glyph strip, and contact shadow).
-## Emits smooth outward corner normals in NORMAL so outline_hull.gdshader extrudes watertight
-## 2px silhouettes across animated limbs while toon_flat.gdshader derives crisp flat facets.
+## Style A Smooth-Skinned 1.0x Realistic Athletic Basketball Character Mesh Generator.
+## Builds a SINGLE continuous smooth-weighted ArrayMesh driven by a 17-bone internal Skeleton3D:
+## - Continuous 10-12 sided lofted athletic anatomy with smooth vertex normals (zero boxy seams).
+## - Smooth 2-bone vertex weight blending across ALL anatomical bend zones:
+##     hips <-> spine <-> chest <-> neck <-> head
+##     chest <-> shoulder <-> elbow <-> wrist
+##     hips <-> hip <-> knee <-> ankle
+## - Realistic 1.0x athletic proportions (height 1.75m-2.18m, weight 155-285 lb, SLIM/AVG/HEAVY,
+##   -6"..+6" wingspan, all 10 skin swatches, all 12 canonical hair styles, accessories, 6 kicks,
+##   and flush chest-mounted 5x7 jersey numbers/names) in <= 3 draw calls per player (zero outlines).
 
 const BONE_HIPS: int = 0
 const BONE_SPINE: int = 1
@@ -25,7 +30,7 @@ const BONE_KNEE_R: int = 15
 const BONE_ANKLE_R: int = 16
 
 const MAX_TRIANGLES: int = 8000
-const TORSO_BEVEL_RATIO: float = 0.20
+const TORSO_BEVEL_RATIO: float = 0.22
 const TORSO_WAIST_DEPTH_RATIO: float = 0.85
 const CHEST_SPLIT_FRAC: float = 0.28
 const JERSEY_GLYPH_SURFACE_OFFSET_M: float = 0.008
@@ -35,7 +40,6 @@ const BACK_NAME_HEIGHT_FRAC: float = 0.74
 
 var _st: SurfaceTool = SurfaceTool.new()
 var _triangle_count: int = 0
-var _suppress_outline: bool = false
 
 
 class RigMetrics extends RefCounted:
@@ -60,9 +64,9 @@ class RigMetrics extends RefCounted:
 	var chest_width: float = 0.43
 	var waist_width: float = 0.30
 	var torso_depth: float = 0.224
-	var head_w: float = 0.208
-	var head_h: float = 0.246
-	var head_d: float = 0.224
+	var head_w: float = 0.168
+	var head_h: float = 0.228
+	var head_d: float = 0.204
 	var limb_scale: float = 1.0
 	var joint_rest_locals: Array[Vector3] = []
 	var joint_rest_globals: Array[Vector3] = []
@@ -81,7 +85,7 @@ static func compute_metrics(player: PlayerData) -> RigMetrics:
 	m.arm_scale = body.compute_arm_length_scale(player.wingspan_delta_in)
 	m.limb_scale = body.limb_thickness_scale * lerpf(1.0, m.girth, 0.65)
 
-	# Longer athletic basketball legs relative to a taut V-tapered torso
+	# Realistic athletic basketball legs relative to a taut V-tapered torso
 	m.ankle_y = 0.092 * m.h_scale
 	m.hip_y = body.hip_height_ratio * h
 	var leg_span: float = maxf(0.45, m.hip_y - m.ankle_y)
@@ -92,12 +96,12 @@ static func compute_metrics(player: PlayerData) -> RigMetrics:
 	m.torso_h = body.torso_length_ratio * h
 	m.chest_local_y = m.torso_h * CHEST_SPLIT_FRAC
 	m.chest_y = m.spine_y + m.chest_local_y
-	m.shoulder_y = m.spine_y + m.torso_h * 0.85
+	m.shoulder_y = m.spine_y + m.torso_h * 0.86
 	m.neck_y = m.spine_y + m.torso_h
-	var neck_h: float = 0.042 * h
+	var neck_h: float = 0.046 * h
 	m.head_y = m.neck_y + neck_h
 
-	# Athletic V-taper: broad sloped shoulders tapering cleanly into a trim waist
+	# Athletic V-taper: sculpted shoulders tapering smoothly into a trim waist
 	var span_shoulder_boost: float = 1.0 + float(player.wingspan_delta_in) * 0.008
 	m.chest_width = body.shoulder_width_m * 0.94 * m.h_scale * body.torso_width_scale * m.girth
 	m.waist_width = m.chest_width * 0.68
@@ -108,12 +112,12 @@ static func compute_metrics(player: PlayerData) -> RigMetrics:
 	m.upper_arm_len = body.upper_arm_length_ratio * h * m.arm_scale
 	m.forearm_len = body.forearm_length_ratio * h * m.arm_scale
 
-	# Athletic 1.16x stylized Street-2K head proportions (oval cranium + tapered jawline)
-	var head_factor: float = clampf(player.head_scale / BodyTypeData.DEFAULT_HEAD_SCALE, 0.78, 1.35)
-	var head_base_scale: float = lerpf(1.0, m.h_scale, 0.62) * head_factor
-	m.head_w = 0.208 * head_base_scale
-	m.head_h = 0.246 * head_base_scale
-	m.head_d = 0.224 * head_base_scale
+	# Realistic 1.0x athletic basketball head proportions (~1/8.3 of 1.90m stature, anatomical oval skull)
+	var head_factor: float = clampf(player.head_scale / BodyTypeData.DEFAULT_HEAD_SCALE, 0.85, 1.45)
+	var head_base_scale: float = lerpf(1.0, m.h_scale, 0.55) * head_factor
+	m.head_w = 0.168 * head_base_scale
+	m.head_h = 0.228 * head_base_scale
+	m.head_d = 0.204 * head_base_scale
 
 	# Exact 17-joint local & global rest positions matching BodyTypeData.JOINT_NAMES order
 	m.joint_rest_locals = [
@@ -178,13 +182,11 @@ func build_body_mesh(
 	_st.clear()
 	_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	_triangle_count = 0
-	_suppress_outline = false
 
 	var raw_skin_c: Color = BodyTypeData.get_skin_color(player.skin_swatch_idx)
-	var skin_c: Color = _stylize_skin_for_toon(raw_skin_c)
+	var skin_c: Color = _stylize_skin_for_cel(raw_skin_c)
 	var jersey_primary: Color = team.primary_color if team != null else Color("#1D4ED8")
 	var jersey_accent: Color = team.accent_color if team != null else Color("#F8FAFC")
-	# Ensure crisp collar/trim contrast if primary & accent are close in value
 	var trim_color: Color = jersey_accent
 	if absf(jersey_primary.get_luminance() - jersey_accent.get_luminance()) < 0.14:
 		trim_color = Color("#F8FAFC") if jersey_primary.get_luminance() < 0.5 else Color("#18181B")
@@ -193,11 +195,10 @@ func build_body_mesh(
 
 	var acc_flags: Dictionary[String, bool] = _parse_accessories(player.accessories)
 
-	_build_torso_and_jersey(m, skin_c, jersey_primary, trim_color)
-	_build_hips_and_shorts(m, shorts_primary, trim_color)
-	_build_neck_and_head(m, skin_c, hair_c, trim_color, player.hair_style_id, acc_flags)
-	_build_arms(m, skin_c, jersey_primary, trim_color, acc_flags)
-	_build_legs_and_sneakers(m, skin_c, jersey_primary, trim_color, acc_flags)
+	_build_continuous_pelvis_torso_neck(m, skin_c, jersey_primary, shorts_primary, trim_color)
+	_build_sculpted_head_and_hair(m, skin_c, hair_c, trim_color, player.hair_style_id, acc_flags)
+	_build_continuous_arms_and_hands(m, skin_c, jersey_primary, trim_color, acc_flags)
+	_build_continuous_shorts_legs_and_sneakers(m, skin_c, jersey_primary, shorts_primary, trim_color, acc_flags)
 
 	assert(_triangle_count > 0 and _triangle_count <= MAX_TRIANGLES, "CharacterMeshBuilder triangle count out of bounds: %d" % _triangle_count)
 	return _st.commit()
@@ -247,7 +248,6 @@ static func build_jersey_glyph_mesh(
 
 	var back_name: String = _extract_jersey_last_name(player)
 
-	# Local to Skeleton3D 'chest' bone! Torso spans y=-chest_local_y to y=torso_h-chest_local_y, facing -Z (front) and +Z (back).
 	var slope_rad: float = get_torso_slope_rad(m)
 	var back_basis: Basis = Basis(Vector3.RIGHT, slope_rad)
 	var front_basis: Basis = Basis(Vector3.UP, PI) * Basis(Vector3.RIGHT, slope_rad)
@@ -267,49 +267,19 @@ static func build_jersey_glyph_mesh(
 	var back_name_surf_z: float = get_torso_surface_z(m, BACK_NAME_HEIGHT_FRAC)
 	var back_name_max_w: float = get_torso_flat_width(m, BACK_NAME_HEIGHT_FRAC - 0.0725) * 0.88
 
-	var front_xf: Transform3D = Transform3D(
-		front_basis,
-		Vector3(0.0, front_y, -front_surf_z)
-	)
+	var front_xf: Transform3D = Transform3D(front_basis, Vector3(0.0, front_y, -front_surf_z))
 	GlyphMeshBuilder.append_text_to_builder(
-		mb,
-		number_text,
-		front_xf,
-		front_char_h,
-		glyph_color,
-		true,
-		JERSEY_GLYPH_SURFACE_OFFSET_M,
-		front_max_w
+		mb, number_text, front_xf, front_char_h, glyph_color, true, JERSEY_GLYPH_SURFACE_OFFSET_M, front_max_w
 	)
 
-	var back_num_xf: Transform3D = Transform3D(
-		back_basis,
-		Vector3(0.0, back_num_y, back_num_surf_z)
-	)
+	var back_num_xf: Transform3D = Transform3D(back_basis, Vector3(0.0, back_num_y, back_num_surf_z))
 	GlyphMeshBuilder.append_text_to_builder(
-		mb,
-		number_text,
-		back_num_xf,
-		back_num_char_h,
-		glyph_color,
-		true,
-		JERSEY_GLYPH_SURFACE_OFFSET_M,
-		back_num_max_w
+		mb, number_text, back_num_xf, back_num_char_h, glyph_color, true, JERSEY_GLYPH_SURFACE_OFFSET_M, back_num_max_w
 	)
 
-	var back_name_xf: Transform3D = Transform3D(
-		back_basis,
-		Vector3(0.0, back_name_y, back_name_surf_z)
-	)
+	var back_name_xf: Transform3D = Transform3D(back_basis, Vector3(0.0, back_name_y, back_name_surf_z))
 	GlyphMeshBuilder.append_text_to_builder(
-		mb,
-		back_name,
-		back_name_xf,
-		back_name_char_h,
-		glyph_color,
-		true,
-		JERSEY_GLYPH_SURFACE_OFFSET_M,
-		back_name_max_w
+		mb, back_name, back_name_xf, back_name_char_h, glyph_color, true, JERSEY_GLYPH_SURFACE_OFFSET_M, back_name_max_w
 	)
 
 	return mb.commit()
@@ -331,195 +301,160 @@ static func build_contact_shadow_mesh(radius_x: float = 0.34, radius_z: float = 
 	return mb.commit()
 
 
-func _build_torso_and_jersey(m: RigMetrics, skin_c: Color, primary: Color, trim: Color) -> void:
-	var spine_pos: Vector3 = m.joint_rest_globals[BONE_SPINE]
-
-	# 1a) Lower torso / waist segment (BONE_SPINE): 0.00 -> CHEST_SPLIT_FRAC + overlap for gap-free twist
-	var lower_top_f: float = minf(1.0, CHEST_SPLIT_FRAC + 0.04)
-	var lower_h: float = m.torso_h * lower_top_f
-	var lower_center: Vector3 = spine_pos + Vector3(0.0, lower_h * 0.50, 0.0)
-	var lower_top_w: float = lerpf(m.waist_width, m.chest_width, lower_top_f)
-	var lower_top_d: float = m.torso_depth * lerpf(TORSO_WAIST_DEPTH_RATIO, 1.0, lower_top_f)
-	_add_tapered_prism(
-		BONE_SPINE,
-		lower_center,
-		Vector2(m.waist_width, m.torso_depth * TORSO_WAIST_DEPTH_RATIO),
-		Vector2(lower_top_w * 0.992, lower_top_d * 0.992),
-		lower_h,
-		primary,
-		0.84,
-		TORSO_BEVEL_RATIO
-	)
-
-	# 1b) Upper ribcage / chest segment (BONE_CHEST): CHEST_SPLIT_FRAC - overlap -> 1.00 (exact linear taper for flush 5x7 glyphs!)
-	var upper_bot_f: float = maxf(0.0, CHEST_SPLIT_FRAC - 0.03)
-	var upper_h: float = m.torso_h * (1.0 - upper_bot_f)
-	var upper_center: Vector3 = spine_pos + Vector3(0.0, m.torso_h * upper_bot_f + upper_h * 0.50, 0.0)
-	var upper_bot_w: float = lerpf(m.waist_width, m.chest_width, upper_bot_f)
-	var upper_bot_d: float = m.torso_depth * lerpf(TORSO_WAIST_DEPTH_RATIO, 1.0, upper_bot_f)
-	_add_tapered_prism(
-		BONE_CHEST,
-		upper_center,
-		Vector2(upper_bot_w, upper_bot_d),
-		Vector2(m.chest_width, m.torso_depth),
-		upper_h,
-		primary,
-		0.92,
-		TORSO_BEVEL_RATIO
-	)
-
-	# 2) Natural sloped trapezius & upper-chest skin yoke bridging chest into neck & deltoids
-	_add_tapered_prism(
-		BONE_CHEST,
-		spine_pos + Vector3(0.0, m.torso_h + 0.012 * m.h_scale, 0.004 * m.h_scale),
-		Vector2(m.chest_width * 0.74, m.torso_depth * 0.72),
-		Vector2(m.chest_width * 0.34, m.torso_depth * 0.44),
-		0.044 * m.h_scale,
-		skin_c.lerp(Color("#1a1410"), 0.06),
-		0.88,
-		0.32
-	)
-
-	# 3) Clean draped basketball jersey details (V-collar, back collar, shoulder straps, armhole trim & side panels)
-	_suppress_outline = true
-	var front_top_z: float = -get_torso_surface_z(m, 0.94)
-	var back_top_z: float = get_torso_surface_z(m, 0.94)
-	var collar_y: float = spine_pos.y + m.torso_h - 0.022 * m.h_scale
-
-	# Exposed V-neck chest skin triangle nestled inside the collar trim
-	_add_skinned_box(
-		BONE_CHEST,
-		Vector3(0.0, collar_y + 0.006 * m.h_scale, front_top_z - 0.001),
-		Vector3(m.chest_width * 0.24, 0.056 * m.h_scale, 0.018 * m.h_scale),
-		skin_c,
-		Vector3(0.14, 0.0, 0.0),
-		0.92
-	)
-
-	# Crisp basketball V-neck collar piping (left & right angled legs meeting at sternum)
-	for side: int in [-1, 1]:
-		var s_f: float = float(side)
-		_add_skinned_box(
-			BONE_CHEST,
-			Vector3(s_f * m.chest_width * 0.095, collar_y - 0.006 * m.h_scale, front_top_z - 0.004),
-			Vector3(m.chest_width * 0.22, 0.022 * m.h_scale, 0.018 * m.h_scale),
-			trim,
-			Vector3(0.14, 0.0, s_f * 0.48),
-			0.95
-		)
-	# Back collar rib
-	_add_skinned_box(
-		BONE_CHEST,
-		Vector3(0.0, spine_pos.y + m.torso_h - 0.008 * m.h_scale, back_top_z - 0.004),
-		Vector3(m.chest_width * 0.34, 0.024 * m.h_scale, 0.022 * m.h_scale),
-		trim,
-		Vector3(-0.08, 0.0, 0.0),
-		0.95
-	)
-
-	# Contoured athletic side-panel inserts (split across spine/chest), armhole piping & sloped shoulder straps
-	var strap_c: Color = primary.lerp(trim, 0.22)
-	for side: int in [-1, 1]:
-		var s_f: float = float(side)
-		var side_low_x: float = s_f * (lerpf(m.waist_width, m.chest_width, 0.17) * 0.485)
-		var side_up_x: float = s_f * (lerpf(m.waist_width, m.chest_width, 0.56) * 0.485)
-		# Lower waist side-panel insert (BONE_SPINE)
-		_add_skinned_box(
-			BONE_SPINE,
-			spine_pos + Vector3(side_low_x, m.torso_h * 0.17, 0.0),
-			Vector3(0.026 * m.h_scale, m.torso_h * 0.22, m.torso_depth * 0.32),
-			trim,
-			Vector3(0.0, 0.0, s_f * -0.115),
-			0.86
-		)
-		# Upper ribcage side-panel insert (BONE_CHEST)
-		_add_skinned_box(
-			BONE_CHEST,
-			spine_pos + Vector3(side_up_x, m.torso_h * 0.56, 0.0),
-			Vector3(0.028 * m.h_scale, m.torso_h * 0.52, m.torso_depth * 0.34),
-			trim,
-			Vector3(0.0, 0.0, s_f * -0.115),
-			0.88
-		)
-		# Armhole contrast binding loop around upper shoulder cut
-		_add_skinned_box(
-			BONE_CHEST,
-			spine_pos + Vector3(s_f * m.chest_width * 0.475, m.torso_h * 0.80, 0.0),
-			Vector3(0.022 * m.h_scale, m.torso_h * 0.26, m.torso_depth * 0.56),
-			trim,
-			Vector3(0.0, 0.0, s_f * -0.14),
-			0.92
-		)
-		# Sloped basketball jersey shoulder strap hugging trapezius smoothly
-		_add_skinned_box(
-			BONE_CHEST,
-			spine_pos + Vector3(s_f * m.chest_width * 0.33, m.torso_h * 0.995, 0.0),
-			Vector3(m.chest_width * 0.25, 0.032 * m.h_scale, m.torso_depth * 0.62),
-			strap_c,
-			Vector3(0.0, 0.0, s_f * -0.18),
-			0.92
-		)
-
-	# Subtle draped jersey lower hem slightly tucking into shorts waistband (BONE_SPINE)
-	_add_tapered_prism(
-		BONE_SPINE,
-		spine_pos + Vector3(0.0, 0.016 * m.h_scale, 0.0),
-		Vector2(m.waist_width * 1.03, m.torso_depth * TORSO_WAIST_DEPTH_RATIO * 1.03),
-		Vector2(m.waist_width * 1.01, m.torso_depth * TORSO_WAIST_DEPTH_RATIO * 1.01),
-		0.036 * m.h_scale,
-		primary.lerp(Color("#0f1218"), 0.08),
-		0.84,
-		TORSO_BEVEL_RATIO
-	)
-	_suppress_outline = false
-
-
-func _build_hips_and_shorts(m: RigMetrics, shorts_c: Color, trim: Color) -> void:
+func _build_continuous_pelvis_torso_neck(
+	m: RigMetrics,
+	skin_c: Color,
+	primary: Color,
+	shorts_c: Color,
+	trim: Color
+) -> void:
+	## Continuous 12-sided smooth-skinned core running pelvis -> waistband -> jersey waist ->
+	## athletic V-tapered chest -> trapezius yoke -> sculpted neck with smooth 2-bone weights!
 	var hips_pos: Vector3 = m.joint_rest_globals[BONE_HIPS]
-	var pelvis_h: float = 0.135 * m.h_scale
+	var spine_pos: Vector3 = m.joint_rest_globals[BONE_SPINE]
+	var neck_pos: Vector3 = m.joint_rest_globals[BONE_NECK]
+	var head_pos: Vector3 = m.joint_rest_globals[BONE_HEAD]
+	var hs: float = m.h_scale
 
-	# Sleek thin elastic athletic waistband (replaces old chunky white belt!)
-	var band_y: float = hips_pos.y + pelvis_h * 0.48
-	_add_tapered_prism(
-		BONE_HIPS,
-		Vector3(0.0, band_y, 0.0),
-		Vector2(m.waist_width * 1.04, m.torso_depth * 0.90),
-		Vector2(m.waist_width * 1.02, m.torso_depth * 0.88),
-		0.024 * m.h_scale,
-		shorts_c.lerp(trim, 0.55),
-		0.90,
-		0.24
-	)
-	# Subtle front waistband center notch
-	_suppress_outline = true
-	_add_skinned_box(
-		BONE_HIPS,
-		Vector3(0.0, band_y, -m.torso_depth * 0.445),
-		Vector3(0.036 * m.h_scale, 0.022 * m.h_scale, 0.016 * m.h_scale),
-		trim
-	)
-	_suppress_outline = false
+	# 1) Continuous 12-sided pelvis + crisp waistband + jersey torso loft (hips <-> spine <-> chest)
+	# Twin rings at cloth color boundaries eliminate blurry vertex-color bleed!
+	var band_c: Color = shorts_c.lerp(trim, 0.50)
+	var hem_c: Color = primary.lerp(Color("#0f1218"), 0.08)
+	var core_centers: PackedVector3Array = PackedVector3Array([
+		hips_pos + Vector3(0.0, -0.074 * hs, 0.004 * hs),          # 0: lower pelvis / crotch bridge
+		hips_pos + Vector3(0.0, -0.010 * hs, 0.006 * hs),          # 1: hip crest
+		hips_pos + Vector3(0.0, 0.048 * hs, 0.002 * hs),           # 2: upper shorts (sharp break!)
+		hips_pos + Vector3(0.0, 0.052 * hs, 0.002 * hs),           # 3: waistband bottom
+		spine_pos + Vector3(0.0, -0.002 * hs, 0.001 * hs),         # 4: waistband top
+		spine_pos + Vector3(0.0, 0.002 * hs, 0.0),                 # 5: jersey lower hem (sharp break!)
+		spine_pos + Vector3(0.0, m.torso_h * 0.16, 0.0),           # 6: lower waist (spine->chest)
+		spine_pos + Vector3(0.0, m.torso_h * 0.30, 0.0),           # 7: oblique / chest split
+		spine_pos + Vector3(0.0, m.torso_h * 0.46, 0.0),           # 8: lower ribcage / front # base
+		spine_pos + Vector3(0.0, m.torso_h * 0.66, 0.0),           # 9: mid chest / lats swell
+		spine_pos + Vector3(0.0, m.torso_h * 0.86, 0.0),           # 10: upper pectorals / shoulder line
+		spine_pos + Vector3(0.0, m.torso_h * 0.99, 0.0),           # 11: jersey shoulder crest
+	])
 
-	# Contoured athletic upper-shorts pelvis (trim hip silhouette that feeds cleanly into loose shorts legs)
-	var rings_c: PackedVector3Array = PackedVector3Array([
-		hips_pos + Vector3(0.0, -pelvis_h * 0.52, 0.004 * m.h_scale),
-		hips_pos + Vector3(0.0, -pelvis_h * 0.08, 0.006 * m.h_scale),
-		hips_pos + Vector3(0.0, pelvis_h * 0.40, 0.0),
+	var core_radii: PackedVector2Array = PackedVector2Array([
+		Vector2(m.waist_width * 0.54, m.torso_depth * 0.48),
+		Vector2(m.waist_width * 0.58, m.torso_depth * 0.51),
+		Vector2(m.waist_width * 0.54, m.torso_depth * 0.47),
+		Vector2(m.waist_width * 0.545, m.torso_depth * 0.475),
+		Vector2(m.waist_width * 0.535, m.torso_depth * 0.465),
+		Vector2(m.waist_width * 0.515, get_torso_surface_z(m, 0.01)),
+		Vector2(lerpf(m.waist_width, m.chest_width, 0.16) * 0.50, get_torso_surface_z(m, 0.16)),
+		Vector2(lerpf(m.waist_width, m.chest_width, 0.30) * 0.50, get_torso_surface_z(m, 0.30)),
+		Vector2(lerpf(m.waist_width, m.chest_width, 0.46) * 0.50, get_torso_surface_z(m, 0.46)),
+		Vector2(lerpf(m.waist_width, m.chest_width, 0.66) * 0.50, get_torso_surface_z(m, 0.66)),
+		Vector2(lerpf(m.waist_width, m.chest_width, 0.86) * 0.50, get_torso_surface_z(m, 0.86)),
+		Vector2(m.chest_width * 0.46, get_torso_surface_z(m, 0.99) * 0.92),
 	])
-	var rings_s: PackedVector2Array = PackedVector2Array([
-		Vector2(m.waist_width * 1.08, m.torso_depth * 0.94),
-		Vector2(m.waist_width * 1.12, m.torso_depth * 0.98),
-		Vector2(m.waist_width * 1.03, m.torso_depth * 0.90),
-	])
-	var rings_col: PackedColorArray = PackedColorArray([
+
+	var core_cols: PackedColorArray = PackedColorArray([
 		MeshBuilder.tint_ao(shorts_c, 0.78),
-		MeshBuilder.tint_ao(shorts_c, 0.90),
+		MeshBuilder.tint_ao(shorts_c, 0.92),
 		shorts_c,
+		band_c,
+		band_c,
+		hem_c,
+		MeshBuilder.tint_ao(primary, 0.90),
+		MeshBuilder.tint_ao(primary, 0.95),
+		primary,
+		primary,
+		primary.lerp(Color.WHITE, 0.03),
+		primary.lerp(Color.WHITE, 0.02),
 	])
-	_add_lofted_tube(BONE_HIPS, rings_c, rings_s, rings_col, 0.26, true, true)
+
+	var core_ba: PackedInt32Array = PackedInt32Array([
+		BONE_HIPS,  BONE_HIPS,  BONE_HIPS,  BONE_HIPS,  BONE_HIPS,  BONE_SPINE,
+		BONE_SPINE, BONE_SPINE, BONE_CHEST, BONE_CHEST, BONE_CHEST, BONE_CHEST,
+	])
+	var core_bb: PackedInt32Array = PackedInt32Array([
+		BONE_HIPS,  BONE_SPINE, BONE_SPINE, BONE_SPINE, BONE_SPINE, BONE_HIPS,
+		BONE_CHEST, BONE_CHEST, BONE_SPINE, BONE_CHEST, BONE_CHEST, BONE_CHEST,
+	])
+	var core_wa: PackedFloat32Array = PackedFloat32Array([
+		1.00, 0.88, 0.70, 0.65, 0.50, 0.74,
+		0.76, 0.44, 0.92, 1.00, 1.00, 1.00,
+	])
+	_add_smooth_loft(12, core_centers, core_radii, core_cols, core_ba, core_bb, core_wa, 2.55, true, true)
+
+	# 2) Continuous muscular trapezius yoke -> sculpted athletic neck -> cranium base (chest <-> neck <-> head)
+	var neck_r: float = 0.072 * hs * lerpf(1.0, m.limb_scale, 0.65)
+	var trap_skin: Color = skin_c.lerp(Color("#1a1410"), 0.04)
+	var neck_centers: PackedVector3Array = PackedVector3Array([
+		spine_pos + Vector3(0.0, m.torso_h * 0.91, 0.004 * hs),
+		neck_pos + Vector3(0.0, 0.004 * hs, 0.006 * hs),
+		neck_pos.lerp(head_pos, 0.45) + Vector3(0.0, 0.0, 0.004 * hs),
+		head_pos + Vector3(0.0, 0.020 * hs, 0.002 * hs),
+	])
+	var neck_radii: PackedVector2Array = PackedVector2Array([
+		Vector2(m.chest_width * 0.38, m.torso_depth * 0.36),
+		Vector2(neck_r * 1.56, neck_r * 1.36),
+		Vector2(neck_r * 1.02, neck_r * 1.04),
+		Vector2(neck_r * 0.96, neck_r * 1.00),
+	])
+	var neck_cols: PackedColorArray = PackedColorArray([
+		MeshBuilder.tint_ao(trap_skin, 0.90),
+		trap_skin,
+		MeshBuilder.tint_ao(skin_c, 0.90),
+		MeshBuilder.tint_ao(skin_c, 0.84),
+	])
+	var neck_ba: PackedInt32Array = PackedInt32Array([BONE_CHEST, BONE_CHEST, BONE_NECK, BONE_NECK])
+	var neck_bb: PackedInt32Array = PackedInt32Array([BONE_NECK,  BONE_NECK,  BONE_HEAD, BONE_HEAD])
+	var neck_wa: PackedFloat32Array = PackedFloat32Array([0.82, 0.40, 0.78, 0.30])
+	_add_smooth_loft(10, neck_centers, neck_radii, neck_cols, neck_ba, neck_bb, neck_wa, 2.0, false, true)
+
+	# 3) Tailored athletic basketball jersey trim (clean scoop neckline & subtle flush side piping)
+	var front_top_z: float = -get_torso_surface_z(m, 0.92)
+	var back_top_z: float = get_torso_surface_z(m, 0.92)
+	var collar_y: float = spine_pos.y + m.torso_h - 0.016 * hs
+
+	# Smooth curved scoop-neck chest skin inset & trim collar loop
+	_add_smooth_ellipsoid(
+		BONE_CHEST, BONE_NECK, 0.90,
+		Vector3(0.0, collar_y + 0.010 * hs, front_top_z + 0.014 * hs),
+		Vector3(m.chest_width * 0.16, 0.044 * hs, 0.032 * hs),
+		skin_c, 2, 10
+	)
+	var collar_segs: int = 8
+	for s: int in range(collar_segs):
+		var u0: float = float(s) / float(collar_segs)
+		var u1: float = float(s + 1) / float(collar_segs)
+		var a0: float = lerpf(-0.88, 0.88, u0) * PI * 0.5
+		var a1: float = lerpf(-0.88, 0.88, u1) * PI * 0.5
+		var p0: Vector3 = Vector3(sin(a0) * m.chest_width * 0.175, collar_y + 0.018 * hs - cos(a0) * 0.046 * hs, front_top_z - cos(a0) * 0.004 * hs)
+		var p1: Vector3 = Vector3(sin(a1) * m.chest_width * 0.175, collar_y + 0.018 * hs - cos(a1) * 0.046 * hs, front_top_z - cos(a1) * 0.004 * hs)
+		_add_smooth_capsule(BONE_CHEST, BONE_CHEST, 1.0, p0, p1, 0.0085 * hs, trim, 6)
+
+	for s: int in range(6):
+		var a0: float = lerpf(-0.82, 0.82, float(s) / 6.0) * PI * 0.5
+		var a1: float = lerpf(-0.82, 0.82, float(s + 1) / 6.0) * PI * 0.5
+		var p0: Vector3 = Vector3(sin(a0) * m.chest_width * 0.17, spine_pos.y + m.torso_h - 0.008 * hs - cos(a0) * 0.012 * hs, back_top_z + cos(a0) * 0.003 * hs)
+		var p1: Vector3 = Vector3(sin(a1) * m.chest_width * 0.17, spine_pos.y + m.torso_h - 0.008 * hs - cos(a1) * 0.012 * hs, back_top_z + cos(a1) * 0.003 * hs)
+		_add_smooth_capsule(BONE_CHEST, BONE_CHEST, 1.0, p0, p1, 0.008 * hs, trim, 6)
+
+	# Sleek flush torso side-panel stripe hugging the exact superellipse contour (zero shoulder horns!)
+	for side: int in [-1, 1]:
+		var sf: float = float(side)
+		var side_bot: Vector3 = spine_pos + Vector3(sf * m.waist_width * 0.488, m.torso_h * 0.04, 0.0)
+		var side_mid: Vector3 = spine_pos + Vector3(sf * lerpf(m.waist_width, m.chest_width, 0.34) * 0.488, m.torso_h * 0.34, 0.0)
+		var side_top: Vector3 = spine_pos + Vector3(sf * lerpf(m.waist_width, m.chest_width, 0.68) * 0.488, m.torso_h * 0.68, 0.0)
+		_add_smooth_capsule(BONE_SPINE, BONE_CHEST, 0.72, side_bot, side_mid, 0.012 * hs, trim, 6)
+		_add_smooth_capsule(BONE_CHEST, BONE_SPINE, 0.88, side_mid, side_top, 0.013 * hs, trim, 6)
+
+		# Sleek tailored armhole piping nestled flush along the deltoid crease
+		var ah_top: Vector3 = spine_pos + Vector3(sf * m.chest_width * 0.42, m.torso_h * 0.94, 0.0)
+		var ah_f: Vector3 = spine_pos + Vector3(sf * m.chest_width * 0.46, m.torso_h * 0.80, -m.torso_depth * 0.22)
+		var ah_b: Vector3 = spine_pos + Vector3(sf * m.chest_width * 0.46, m.torso_h * 0.80, m.torso_depth * 0.22)
+		var ah_low: Vector3 = spine_pos + Vector3(sf * m.chest_width * 0.46, m.torso_h * 0.68, 0.0)
+		_add_smooth_capsule(BONE_CHEST, BONE_CHEST, 1.0, ah_top, ah_f, 0.0085 * hs, trim, 6)
+		_add_smooth_capsule(BONE_CHEST, BONE_CHEST, 1.0, ah_f, ah_low, 0.0085 * hs, trim, 6)
+		_add_smooth_capsule(BONE_CHEST, BONE_CHEST, 1.0, ah_low, ah_b, 0.0085 * hs, trim, 6)
+		_add_smooth_capsule(BONE_CHEST, BONE_CHEST, 1.0, ah_b, ah_top, 0.0085 * hs, trim, 6)
 
 
-func _build_neck_and_head(
+func _build_sculpted_head_and_hair(
 	m: RigMetrics,
 	skin_c: Color,
 	hair_c: Color,
@@ -527,173 +462,162 @@ func _build_neck_and_head(
 	hair_style: StringName,
 	acc_flags: Dictionary[String, bool]
 ) -> void:
-	var neck_pos: Vector3 = m.joint_rest_globals[BONE_NECK]
+	## Realistic 1.0x sculpted stylized head: 12-sided x 8-ring anatomical cranium, jaw, chin,
+	## cheekbones, brow ridge, nose bridge, expressive eyes/brows, sculpted ears & natural hairline.
 	var head_pos: Vector3 = m.joint_rest_globals[BONE_HEAD]
-	var neck_h: float = maxf(0.068, head_pos.y - neck_pos.y + 0.028 * m.h_scale)
-	var neck_r: float = 0.086 * m.h_scale * lerpf(1.0, m.limb_scale, 0.75)
-
-	# Sculpted athletic neck tapering smoothly from collarbones to jaw base
-	_add_tapered_prism(
-		BONE_NECK,
-		neck_pos + Vector3(0.0, neck_h * 0.44, 0.006 * m.h_scale),
-		Vector2(neck_r * 1.18, neck_r * 1.14),
-		Vector2(neck_r * 0.96, neck_r * 1.00),
-		neck_h,
-		skin_c.lerp(Color("#1a1410"), 0.09),
-		0.76,
-		0.32
-	)
-
-	# Faceted 5-ring Street-2K athletic low-poly head (tapered chin -> crisp jaw -> cheekbones -> brow -> dome)
 	var hw: float = m.head_w
 	var hh: float = m.head_h
 	var hd: float = m.head_d
 
-	var head_rings_c: PackedVector3Array = PackedVector3Array([
-		head_pos + Vector3(0.0, hh * 0.03, -hd * 0.10),  # 0: tapered athletic chin
-		head_pos + Vector3(0.0, hh * 0.23, -hd * 0.04),  # 1: sculpted jawline / mouth
-		head_pos + Vector3(0.0, hh * 0.50, -hd * 0.015), # 2: cheekbones / eye-socket level
-		head_pos + Vector3(0.0, hh * 0.77, 0.002),       # 3: brow / temple
-		head_pos + Vector3(0.0, hh * 0.98, hd * 0.025),  # 4: rounded cranium crown
+	var skull_c: PackedVector3Array = PackedVector3Array([
+		head_pos + Vector3(0.0, hh * 0.02, -hd * 0.14),   # 0: rounded athletic chin tip
+		head_pos + Vector3(0.0, hh * 0.14, -hd * 0.08),   # 1: jawline / lower lip
+		head_pos + Vector3(0.0, hh * 0.30, -hd * 0.03),   # 2: mouth / jaw angle
+		head_pos + Vector3(0.0, hh * 0.48, -hd * 0.01),   # 3: cheekbones / nose level
+		head_pos + Vector3(0.0, hh * 0.64, -hd * 0.015),  # 4: brow ridge / temples
+		head_pos + Vector3(0.0, hh * 0.80, 0.004),        # 5: forehead / upper cranium
+		head_pos + Vector3(0.0, hh * 0.94, hd * 0.025),   # 6: parietal dome
+		head_pos + Vector3(0.0, hh * 1.02, hd * 0.030),   # 7: crown apex
 	])
-	var head_rings_s: PackedVector2Array = PackedVector2Array([
-		Vector2(hw * 0.48, hd * 0.58),
-		Vector2(hw * 0.80, hd * 0.86),
-		Vector2(hw * 1.00, hd * 0.98),
-		Vector2(hw * 0.97, hd * 1.00),
-		Vector2(hw * 0.68, hd * 0.76),
+	var skull_r: PackedVector2Array = PackedVector2Array([
+		Vector2(hw * 0.18, hd * 0.22),
+		Vector2(hw * 0.34, hd * 0.38),
+		Vector2(hw * 0.44, hd * 0.46),
+		Vector2(hw * 0.50, hd * 0.49),
+		Vector2(hw * 0.49, hd * 0.51),
+		Vector2(hw * 0.47, hd * 0.50),
+		Vector2(hw * 0.36, hd * 0.40),
+		Vector2(hw * 0.14, hd * 0.18),
 	])
-	var head_rings_col: PackedColorArray = PackedColorArray([
-		MeshBuilder.tint_ao(skin_c, 0.82),
+	var skull_col: PackedColorArray = PackedColorArray([
+		MeshBuilder.tint_ao(skin_c, 0.84),
 		MeshBuilder.tint_ao(skin_c, 0.90),
+		MeshBuilder.tint_ao(skin_c, 0.95),
 		skin_c,
 		skin_c.lerp(Color.WHITE, 0.03),
 		skin_c.lerp(Color.WHITE, 0.04),
+		skin_c.lerp(Color.WHITE, 0.03),
+		skin_c,
 	])
-	_add_lofted_tube(BONE_HEAD, head_rings_c, head_rings_s, head_rings_col, 0.30, true, true)
+	var skull_ba: PackedInt32Array = PackedInt32Array([
+		BONE_HEAD, BONE_HEAD, BONE_HEAD, BONE_HEAD, BONE_HEAD, BONE_HEAD, BONE_HEAD, BONE_HEAD,
+	])
+	var skull_bb: PackedInt32Array = PackedInt32Array([
+		BONE_NECK, BONE_NECK, BONE_HEAD, BONE_HEAD, BONE_HEAD, BONE_HEAD, BONE_HEAD, BONE_HEAD,
+	])
+	var skull_wa: PackedFloat32Array = PackedFloat32Array([0.85, 0.94, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+	_add_smooth_loft(12, skull_c, skull_r, skull_col, skull_ba, skull_bb, skull_wa, 2.05, true, true)
 
-	# Front face plane sits cleanly on Ring 2..3 surface (-Z)
-	var eye_y: float = head_pos.y + hh * 0.56
-	var eye_x: float = hw * 0.22
-	var face_z: float = -hd * 0.502
+	var eye_y: float = head_pos.y + hh * 0.54
+	var eye_x: float = hw * 0.215
+	var face_z: float = -hd * 0.492
+	var brow_c: Color = Color("#141211") if skin_c.get_luminance() < 0.14 else hair_c
+	var brow_hi_c: Color = skin_c.lerp(Color.WHITE, 0.06)
+	var lip_c: Color = skin_c.lerp(Color("#2a1410"), 0.38)
 
-	# Expressive facial sculpture (outline suppressed -> razor-clean athletic face with zero speckles!)
-	_suppress_outline = true
-	var brow_c: Color = Color("#12100f") if skin_c.get_luminance() < 0.14 else hair_c
-	var brow_shelf_c: Color = skin_c.lerp(Color.WHITE, 0.07)
-	var shadow_skin_c: Color = skin_c.lerp(Color("#1a0e0a"), 0.24)
-
-	# Sculpted brow ridge plane & subtle orbital shadow creating real face structure
-	_add_skinned_box(
-		BONE_HEAD,
-		Vector3(0.0, eye_y + hh * 0.105, face_z - 0.004),
-		Vector3(hw * 0.66, hh * 0.068, 0.022),
-		brow_shelf_c,
-		Vector3(0.10, 0.0, 0.0),
-		0.92
+	# Smoothly sculpted brow ridge & orbital arch
+	_add_smooth_capsule(
+		BONE_HEAD, BONE_HEAD, 1.0,
+		Vector3(-hw * 0.26, eye_y + hh * 0.095, face_z + 0.008),
+		Vector3(hw * 0.26, eye_y + hh * 0.095, face_z + 0.008),
+		hh * 0.032, brow_hi_c, 6
 	)
-	# Subtle cheekbone planes beneath each eye
+
+	# Sculpted nose bridge + rounded tip
+	var nose_c: PackedVector3Array = PackedVector3Array([
+		Vector3(0.0, eye_y - hh * 0.135, face_z - 0.016),
+		Vector3(0.0, eye_y - hh * 0.085, face_z - 0.022),
+		Vector3(0.0, eye_y + hh * 0.035, face_z - 0.006),
+	])
+	var nose_r: PackedVector2Array = PackedVector2Array([
+		Vector2(hw * 0.072, 0.014),
+		Vector2(hw * 0.068, 0.018),
+		Vector2(hw * 0.044, 0.012),
+	])
+	var nose_col: PackedColorArray = PackedColorArray([
+		MeshBuilder.tint_ao(skin_c, 0.86),
+		skin_c.lerp(Color.WHITE, 0.06),
+		skin_c.lerp(Color.WHITE, 0.04),
+	])
+	_add_smooth_loft(
+		6, nose_c, nose_r, nose_col,
+		PackedInt32Array([BONE_HEAD, BONE_HEAD, BONE_HEAD]),
+		PackedInt32Array([BONE_HEAD, BONE_HEAD, BONE_HEAD]),
+		PackedFloat32Array([1.0, 1.0, 1.0]), 2.0, true, true
+	)
+
+	# Clean stylized athletic eyes, expressive eyebrows, upper lash arch & ears
 	for side: int in [-1, 1]:
-		var s_f: float = float(side)
-		_add_skinned_box(
-			BONE_HEAD,
-			Vector3(s_f * hw * 0.29, eye_y - hh * 0.115, face_z + 0.010),
-			Vector3(hw * 0.22, hh * 0.085, 0.022),
-			brow_shelf_c,
-			Vector3(0.08, s_f * -0.26, s_f * 0.08),
-			0.92
+		var sf: float = float(side)
+		# Expressive curved eyebrow
+		_add_smooth_capsule(
+			BONE_HEAD, BONE_HEAD, 1.0,
+			Vector3(sf * (eye_x - hw * 0.095), eye_y + hh * 0.090, face_z - 0.009),
+			Vector3(sf * (eye_x + hw * 0.105), eye_y + hh * 0.105, face_z + 0.002),
+			hh * 0.016, brow_c, 6
 		)
-		# Angled expressive athletic eyebrow
-		_add_skinned_box(
-			BONE_HEAD,
-			Vector3(s_f * eye_x, eye_y + hh * 0.102, face_z - 0.014),
-			Vector3(hw * 0.23, hh * 0.036, 0.014),
-			brow_c,
-			Vector3(0.0, s_f * -0.10, s_f * -0.11)
+		# Sclera almond cushion
+		_add_smooth_ellipsoid(
+			BONE_HEAD, BONE_HEAD, 1.0,
+			Vector3(sf * eye_x, eye_y, face_z + 0.001),
+			Vector3(hw * 0.086, hh * 0.032, 0.014),
+			Color("#f4f6fa"), 2, 8
 		)
-		# Upper eyelid lash bar (defines confident stylized Street-2K eye shape!)
-		_add_skinned_box(
-			BONE_HEAD,
-			Vector3(s_f * eye_x, eye_y + hh * 0.032, face_z - 0.012),
-			Vector3(hw * 0.185, hh * 0.022, 0.012),
-			Color("#14151c"),
-			Vector3(0.0, s_f * -0.10, s_f * -0.05)
+		# Dark iris / pupil
+		_add_smooth_ellipsoid(
+			BONE_HEAD, BONE_HEAD, 1.0,
+			Vector3(sf * (eye_x - hw * 0.008), eye_y, face_z - 0.010),
+			Vector3(hw * 0.044, hh * 0.028, 0.008),
+			Color("#15171f"), 2, 8
 		)
-		# Clean stylized sclera plane
-		_add_skinned_box(
-			BONE_HEAD,
-			Vector3(s_f * eye_x, eye_y - hh * 0.004, face_z - 0.007),
-			Vector3(hw * 0.172, hh * 0.058, 0.010),
-			Color("#f6f8fb"),
-			Vector3(0.0, s_f * -0.10, 0.0)
+		# Upper eyelid crease bar
+		_add_smooth_capsule(
+			BONE_HEAD, BONE_HEAD, 1.0,
+			Vector3(sf * (eye_x - hw * 0.080), eye_y + hh * 0.024, face_z - 0.007),
+			Vector3(sf * (eye_x + hw * 0.084), eye_y + hh * 0.020, face_z + 0.002),
+			hh * 0.010, Color("#14151c"), 5
 		)
-		# Crisp iris/pupil plane (centered cleanly with subtle inward gaze focus)
-		_add_skinned_box(
-			BONE_HEAD,
-			Vector3(s_f * (eye_x - hw * 0.012), eye_y - hh * 0.004, face_z - 0.013),
-			Vector3(hw * 0.088, hh * 0.054, 0.009),
-			Color("#15171e"),
-			Vector3(0.0, s_f * -0.10, 0.0)
+		# Sculpted smooth ear contoured along temple/cheek
+		_add_smooth_ellipsoid(
+			BONE_HEAD, BONE_HEAD, 1.0,
+			Vector3(sf * hw * 0.495, eye_y - hh * 0.045, hd * 0.035),
+			Vector3(0.016, hh * 0.115, hd * 0.082),
+			skin_c.lerp(Color("#1a1410"), 0.07), 2, 8
 		)
 
-	# Sculpted tapered nose bridge & distinct lower nose tip wedge
-	_add_tapered_prism(
-		BONE_HEAD,
-		Vector3(0.0, eye_y - hh * 0.075, face_z - 0.015),
-		Vector2(hw * 0.155, 0.036),
-		Vector2(hw * 0.085, 0.022),
-		hh * 0.18,
-		skin_c.lerp(Color.WHITE, 0.08),
-		0.84,
-		0.26
+	# Defined sculpted upper/lower lips
+	_add_smooth_capsule(
+		BONE_HEAD, BONE_HEAD, 1.0,
+		Vector3(-hw * 0.125, head_pos.y + hh * 0.255, -hd * 0.454),
+		Vector3(hw * 0.125, head_pos.y + hh * 0.255, -hd * 0.454),
+		hh * 0.016, lip_c, 6
+	)
+	_add_smooth_capsule(
+		BONE_HEAD, BONE_HEAD, 1.0,
+		Vector3(-hw * 0.095, head_pos.y + hh * 0.228, -hd * 0.448),
+		Vector3(hw * 0.095, head_pos.y + hh * 0.228, -hd * 0.448),
+		hh * 0.013, lip_c.lerp(skin_c, 0.25), 6
 	)
 
-	# Defined athletic mouth / lip shadow + subtle chin crease
-	_add_skinned_box(
-		BONE_HEAD,
-		Vector3(0.0, head_pos.y + hh * 0.255, -hd * 0.458),
-		Vector3(hw * 0.26, hh * 0.028, 0.014),
-		skin_c.lerp(Color("#1a0e0a"), 0.44),
-		Vector3(0.08, 0.0, 0.0)
-	)
-	_add_skinned_box(
-		BONE_HEAD,
-		Vector3(0.0, head_pos.y + hh * 0.215, -hd * 0.445),
-		Vector3(hw * 0.16, hh * 0.018, 0.012),
-		shadow_skin_c
-	)
-	_suppress_outline = false
-
-	# Sculpted ears angled naturally back along the cheekbones (keep silhouette outline)
-	for side: int in [-1, 1]:
-		var s_f: float = float(side)
-		_add_tapered_prism(
-			BONE_HEAD,
-			Vector3(s_f * (hw * 0.505), eye_y - hh * 0.04, 0.012),
-			Vector2(0.024, 0.038),
-			Vector2(0.032, 0.056),
-			hh * 0.21,
-			skin_c.lerp(Color("#1a1410"), 0.08),
-			0.82,
-			0.28
-		)
-
-	# Optional athletic headband (from accessories OR headband_fro hair style)
+	# Optional athletic headband
 	var has_headband: bool = acc_flags.get("headband", false) or hair_style == &"headband_fro"
 	if has_headband:
 		var hb_color: Color = Color("#f8fafc") if acc_flags.get("white_headband", false) else trim_c
-		_add_tapered_prism(
-			BONE_HEAD,
-			Vector3(0.0, head_pos.y + hh * 0.76, 0.002),
-			Vector2(hw * 1.04, hd * 1.05),
-			Vector2(hw * 1.01, hd * 1.03),
-			hh * 0.145,
-			hb_color,
-			0.94,
-			0.28
+		var hb_c: PackedVector3Array = PackedVector3Array([
+			head_pos + Vector3(0.0, hh * 0.69, 0.002),
+			head_pos + Vector3(0.0, hh * 0.81, 0.008),
+		])
+		var hb_r: PackedVector2Array = PackedVector2Array([
+			Vector2(hw * 0.515, hd * 0.530),
+			Vector2(hw * 0.502, hd * 0.520),
+		])
+		_add_smooth_loft(
+			12, hb_c, hb_r, PackedColorArray([MeshBuilder.tint_ao(hb_color, 0.92), hb_color]),
+			PackedInt32Array([BONE_HEAD, BONE_HEAD]),
+			PackedInt32Array([BONE_HEAD, BONE_HEAD]),
+			PackedFloat32Array([1.0, 1.0]), 2.05, false, false
 		)
 
-	# Build one of the 12 canonical procedural hair/headwear styles calibrated to the 1.16x faceted skull
 	_build_hair_style(m, head_pos, hair_style, hair_c, trim_c)
 
 
@@ -704,278 +628,243 @@ func _build_hair_style(
 	hair_c: Color,
 	trim_c: Color
 ) -> void:
-	var top_y: float = head_pos.y + m.head_h * 0.90
 	var hw: float = m.head_w
 	var hh: float = m.head_h
 	var hd: float = m.head_d
+	var top_y: float = head_pos.y + hh * 0.82
+	var fade_c: Color = hair_c.lerp(Color("#3a342f"), 0.20)
 
-	# Subtle temple/sideburn hairline taper for natural Street-2K framing (except bald/beanie/cap)
+	# Natural sculpted hairline sideburns on all non-bald/non-hat styles
 	if style != &"bald_clean" and style != &"beanie_knit" and style != &"snapback_cap":
-		_suppress_outline = true
 		for side: int in [-1, 1]:
-			_add_skinned_box(
-				BONE_HEAD,
-				Vector3(float(side) * hw * 0.478, head_pos.y + hh * 0.72, -hd * 0.12),
-				Vector3(0.018, hh * 0.20, hd * 0.34),
-				hair_c.lerp(Color("#3a342f"), 0.18)
+			var sf: float = float(side)
+			_add_smooth_capsule(
+				BONE_HEAD, BONE_HEAD, 1.0,
+				Vector3(sf * hw * 0.470, head_pos.y + hh * 0.54, -hd * 0.04),
+				Vector3(sf * hw * 0.468, head_pos.y + hh * 0.78, -hd * 0.06),
+				0.013, fade_c, 6
 			)
-		_suppress_outline = false
 
 	match style:
 		&"bald_clean":
-			_add_poly_dome(BONE_HEAD, Vector3(0.0, top_y - hh * 0.06, 0.0), Vector3(hw * 0.45, hh * 0.13, hd * 0.46), Color(1, 1, 1, 0), 2, 8, true)
 			return
 		&"buzz_cut":
-			_add_tapered_prism(
-				BONE_HEAD,
-				Vector3(0.0, top_y - hh * 0.01, 0.008),
-				Vector2(hw * 1.01, hd * 1.03),
-				Vector2(hw * 0.76, hd * 0.84),
-				hh * 0.24,
-				hair_c,
-				0.92,
-				0.30
-			)
+			_add_smooth_cap_loft(head_pos, hw, hh, hd, 0.72, 1.045, 1.025, hair_c, fade_c)
 		&"short_fade":
-			# Tapered fade sides + crisp athletic flat-contour crown
-			_add_tapered_prism(
-				BONE_HEAD,
-				Vector3(0.0, top_y - hh * 0.02, 0.008),
-				Vector2(hw * 1.01, hd * 1.03),
-				Vector2(hw * 0.94, hd * 0.98),
-				hh * 0.22,
-				hair_c.lerp(Color("#44403c"), 0.18),
-				0.90,
-				0.28
-			)
-			_add_tapered_prism(
-				BONE_HEAD,
-				Vector3(0.0, top_y + hh * 0.13, -0.004),
-				Vector2(hw * 0.94, hd * 0.98),
-				Vector2(hw * 0.86, hd * 0.90),
-				hh * 0.15,
-				hair_c,
-				0.94,
-				0.24
+			_add_smooth_cap_loft(head_pos, hw, hh, hd, 0.70, 1.05, 1.03, fade_c, fade_c)
+			var crown_c: PackedVector3Array = PackedVector3Array([
+				head_pos + Vector3(0.0, hh * 0.84, 0.008),
+				head_pos + Vector3(0.0, hh * 1.00, 0.004),
+				head_pos + Vector3(0.0, hh * 1.09, 0.008),
+			])
+			var crown_r: PackedVector2Array = PackedVector2Array([
+				Vector2(hw * 0.495, hd * 0.515),
+				Vector2(hw * 0.465, hd * 0.485),
+				Vector2(hw * 0.34, hd * 0.36),
+			])
+			_add_smooth_loft(
+				12, crown_c, crown_r,
+				PackedColorArray([MeshBuilder.tint_ao(hair_c, 0.90), hair_c, hair_c.lerp(Color.WHITE, 0.04)]),
+				PackedInt32Array([BONE_HEAD, BONE_HEAD, BONE_HEAD]),
+				PackedInt32Array([BONE_HEAD, BONE_HEAD, BONE_HEAD]),
+				PackedFloat32Array([1.0, 1.0, 1.0]), 2.15, false, true
 			)
 		&"high_top":
-			_add_tapered_prism(
-				BONE_HEAD,
-				Vector3(0.0, top_y + hh * 0.23, 0.0),
-				Vector2(hw * 0.92, hd * 0.96),
-				Vector2(hw * 1.04, hd * 1.02),
-				hh * 0.46,
-				hair_c,
-				0.88,
-				0.18
+			_add_smooth_cap_loft(head_pos, hw, hh, hd, 0.72, 1.04, 1.02, fade_c, fade_c)
+			var ht_c: PackedVector3Array = PackedVector3Array([
+				head_pos + Vector3(0.0, hh * 0.88, 0.005),
+				head_pos + Vector3(0.0, hh * 1.14, 0.000),
+				head_pos + Vector3(0.0, hh * 1.36, 0.002),
+			])
+			var ht_r: PackedVector2Array = PackedVector2Array([
+				Vector2(hw * 0.47, hd * 0.49),
+				Vector2(hw * 0.51, hd * 0.52),
+				Vector2(hw * 0.52, hd * 0.52),
+			])
+			_add_smooth_loft(
+				12, ht_c, ht_r,
+				PackedColorArray([MeshBuilder.tint_ao(hair_c, 0.86), hair_c, hair_c.lerp(Color.WHITE, 0.04)]),
+				PackedInt32Array([BONE_HEAD, BONE_HEAD, BONE_HEAD]),
+				PackedInt32Array([BONE_HEAD, BONE_HEAD, BONE_HEAD]),
+				PackedFloat32Array([1.0, 1.0, 1.0]), 2.35, false, true
 			)
 		&"cornrows":
-			_add_tapered_prism(
-				BONE_HEAD,
-				Vector3(0.0, top_y - hh * 0.04, 0.01),
-				Vector2(hw * 0.99, hd * 1.01),
-				Vector2(hw * 0.86, hd * 0.92),
-				hh * 0.16,
-				hair_c.lerp(Color("#3a322c"), 0.25),
-				0.92,
-				0.28
-			)
+			_add_smooth_cap_loft(head_pos, hw, hh, hd, 0.72, 1.03, 1.02, fade_c, fade_c)
 			for row_i: int in range(5):
-				var rx: float = (-0.34 + float(row_i) * 0.17) * hw
-				var arch_y: float = (1.0 - absf(float(row_i) - 2.0) * 0.18) * hh * 0.10
-				_add_skinned_box(
-					BONE_HEAD,
-					Vector3(rx, top_y + arch_y, 0.02),
-					Vector3(hw * 0.11, hh * 0.11, hd * 1.04),
-					hair_c
-				)
-				_add_skinned_box(
-					BONE_HEAD,
-					Vector3(rx, head_pos.y + hh * 0.56, hd * 0.53),
-					Vector3(hw * 0.09, hh * 0.44, 0.044),
-					hair_c,
-					Vector3(0.18, 0.0, 0.0),
-					0.82
-				)
+				var rx: float = (-0.32 + float(row_i) * 0.16) * hw
+				var arch_y: float = (1.0 - absf(float(row_i) - 2.0) * 0.22) * hh * 0.09
+				var p_f: Vector3 = Vector3(rx, head_pos.y + hh * 0.90 + arch_y, -hd * 0.40)
+				var p_m: Vector3 = Vector3(rx, head_pos.y + hh * 1.02 + arch_y, 0.02)
+				var p_b: Vector3 = Vector3(rx, head_pos.y + hh * 0.86 + arch_y * 0.5, hd * 0.48)
+				var p_tail: Vector3 = Vector3(rx * 1.04, head_pos.y + hh * 0.34, hd * 0.56)
+				_add_smooth_capsule(BONE_HEAD, BONE_HEAD, 1.0, p_f, p_m, hw * 0.068, hair_c, 6)
+				_add_smooth_capsule(BONE_HEAD, BONE_HEAD, 1.0, p_m, p_b, hw * 0.068, hair_c, 6)
+				_add_smooth_capsule(BONE_HEAD, BONE_NECK, 0.85, p_b, p_tail, hw * 0.056, hair_c, 6)
 		&"dreads_tied":
-			_add_tapered_prism(
-				BONE_HEAD,
-				Vector3(0.0, top_y + hh * 0.04, 0.01),
-				Vector2(hw * 1.02, hd * 1.04),
-				Vector2(hw * 0.90, hd * 0.94),
-				hh * 0.25,
-				hair_c,
-				0.88,
-				0.26
+			_add_smooth_cap_loft(head_pos, hw, hh, hd, 0.72, 1.06, 1.04, hair_c, hair_c)
+			_add_smooth_ellipsoid(
+				BONE_HEAD, BONE_HEAD, 1.0,
+				Vector3(0.0, top_y + hh * 0.14, hd * 0.48),
+				Vector3(hw * 0.24, hh * 0.09, 0.052),
+				trim_c, 2, 8
 			)
-			_add_skinned_box(
-				BONE_HEAD,
-				Vector3(0.0, top_y + hh * 0.06, hd * 0.49),
-				Vector3(hw * 0.46, hh * 0.11, 0.075),
-				trim_c
-			)
-			for lock_i: int in range(5):
-				var lx: float = (-0.28 + float(lock_i) * 0.14) * hw
-				var lz_off: float = 0.036 if lock_i % 2 == 0 else -0.018
-				_add_skinned_box(
-					BONE_HEAD,
-					Vector3(lx, head_pos.y + hh * 0.62, hd * 0.62 + lz_off),
-					Vector3(hw * 0.11, hh * 0.60, 0.062),
-					hair_c,
-					Vector3(0.28, 0.0, (float(lock_i) - 2.0) * 0.06),
-					0.78
-				)
+			for lock_i: int in range(6):
+				var lx: float = (-0.25 + float(lock_i) * 0.10) * hw
+				var lz: float = 0.028 if lock_i % 2 == 0 else -0.015
+				var p0: Vector3 = Vector3(lx * 0.7, top_y + hh * 0.16, hd * 0.48)
+				var p1: Vector3 = Vector3(lx * 1.25, head_pos.y + hh * 0.32, hd * 0.62 + lz)
+				_add_smooth_capsule(BONE_HEAD, BONE_NECK, 0.80, p0, p1, hw * 0.062, hair_c, 6)
 		&"afro_pick":
-			_add_poly_dome(
-				BONE_HEAD,
-				Vector3(0.0, top_y + hh * 0.12, 0.015),
-				Vector3(hw * 0.76, hh * 0.48, hd * 0.76),
-				hair_c,
-				3,
-				10
+			_add_smooth_ellipsoid(
+				BONE_HEAD, BONE_HEAD, 1.0,
+				Vector3(0.0, top_y + hh * 0.18, 0.018),
+				Vector3(hw * 0.80, hh * 0.52, hd * 0.78),
+				hair_c, 4, 12
 			)
 			var pick_c: Color = Color("#f7d674")
-			_add_skinned_box(
-				BONE_HEAD,
-				Vector3(hw * 0.58, top_y + hh * 0.54, 0.02),
-				Vector3(0.038, 0.135, 0.020),
-				pick_c,
-				Vector3(0.0, 0.0, -0.58)
-			)
-			_add_skinned_box(
-				BONE_HEAD,
-				Vector3(hw * 0.74, top_y + hh * 0.66, 0.02),
-				Vector3(0.098, 0.080, 0.024),
-				pick_c.lerp(Color("#d97706"), 0.22),
-				Vector3(0.0, 0.0, -0.58)
+			_add_smooth_capsule(
+				BONE_HEAD, BONE_HEAD, 1.0,
+				Vector3(hw * 0.48, top_y + hh * 0.46, 0.02),
+				Vector3(hw * 0.82, top_y + hh * 0.74, 0.02),
+				0.022, pick_c, 6
 			)
 		&"shaggy_mop":
-			_add_poly_dome(
-				BONE_HEAD,
-				Vector3(0.0, top_y + hh * 0.06, 0.012),
-				Vector3(hw * 0.62, hh * 0.30, hd * 0.62),
-				hair_c,
-				3,
-				10
+			_add_smooth_ellipsoid(
+				BONE_HEAD, BONE_HEAD, 1.0,
+				Vector3(0.0, top_y + hh * 0.12, 0.016),
+				Vector3(hw * 0.62, hh * 0.34, hd * 0.60),
+				hair_c, 3, 12
 			)
-			_add_skinned_box(
-				BONE_HEAD,
-				Vector3(-hw * 0.08, top_y - hh * 0.08, -hd * 0.43),
-				Vector3(hw * 0.86, hh * 0.22, hd * 0.28),
-				hair_c.lerp(Color.WHITE, 0.05),
-				Vector3(-0.22, 0.0, 0.14),
-				0.88
+			# Swept athletic bangs + side/back volume
+			_add_smooth_capsule(
+				BONE_HEAD, BONE_HEAD, 1.0,
+				Vector3(-hw * 0.38, top_y + hh * 0.04, -hd * 0.36),
+				Vector3(hw * 0.32, top_y - hh * 0.05, -hd * 0.44),
+				hh * 0.095, hair_c.lerp(Color.WHITE, 0.04), 8
 			)
 			for side: int in [-1, 1]:
-				_add_skinned_box(
-					BONE_HEAD,
-					Vector3(float(side) * hw * 0.49, head_pos.y + hh * 0.65, 0.05),
-					Vector3(0.068, hh * 0.42, hd * 0.62),
-					hair_c,
-					Vector3(0.0, 0.0, float(side) * -0.10),
-					0.84
+				var sf: float = float(side)
+				_add_smooth_ellipsoid(
+					BONE_HEAD, BONE_HEAD, 1.0,
+					Vector3(sf * hw * 0.49, head_pos.y + hh * 0.64, 0.05),
+					Vector3(hw * 0.18, hh * 0.26, hd * 0.36),
+					hair_c, 2, 8
 				)
-			_add_skinned_box(
-				BONE_HEAD,
-				Vector3(0.0, head_pos.y + hh * 0.56, hd * 0.49),
-				Vector3(hw * 0.94, hh * 0.46, 0.088),
-				hair_c,
-				Vector3(0.14, 0.0, 0.0),
-				0.80
+			_add_smooth_ellipsoid(
+				BONE_HEAD, BONE_HEAD, 1.0,
+				Vector3(0.0, head_pos.y + hh * 0.58, hd * 0.44),
+				Vector3(hw * 0.48, hh * 0.28, hd * 0.18),
+				hair_c, 2, 10
 			)
 		&"slick_back":
-			_add_tapered_prism(
-				BONE_HEAD,
-				Vector3(0.0, top_y + hh * 0.07, 0.036),
-				Vector2(hw * 1.00, hd * 1.08),
-				Vector2(hw * 0.84, hd * 0.94),
-				hh * 0.27,
-				hair_c,
-				0.90,
-				0.26
+			_add_smooth_cap_loft(head_pos, hw, hh, hd, 0.72, 1.06, 1.05, hair_c, hair_c)
+			_add_smooth_ellipsoid(
+				BONE_HEAD, BONE_HEAD, 1.0,
+				Vector3(0.0, top_y + hh * 0.16, 0.045),
+				Vector3(hw * 0.48, hh * 0.19, hd * 0.54),
+				hair_c.lerp(Color.WHITE, 0.05), 3, 10
 			)
-			_add_skinned_box(
-				BONE_HEAD,
-				Vector3(0.0, top_y + hh * 0.14, 0.082),
-				Vector3(hw * 0.82, hh * 0.17, hd * 0.90),
-				hair_c.lerp(Color.WHITE, 0.06),
-				Vector3(-0.18, 0.0, 0.0)
-			)
-			for side: int in [-1, 1]:
-				_add_skinned_box(
-					BONE_HEAD,
-					Vector3(float(side) * hw * 0.48, head_pos.y + hh * 0.68, 0.02),
-					Vector3(0.038, hh * 0.34, hd * 0.68),
-					hair_c
-				)
 		&"headband_fro":
-			_add_poly_dome(
-				BONE_HEAD,
-				Vector3(0.0, top_y + hh * 0.15, 0.01),
-				Vector3(hw * 0.72, hh * 0.44, hd * 0.70),
-				hair_c,
-				3,
-				10
+			_add_smooth_ellipsoid(
+				BONE_HEAD, BONE_HEAD, 1.0,
+				Vector3(0.0, top_y + hh * 0.20, 0.015),
+				Vector3(hw * 0.74, hh * 0.46, hd * 0.72),
+				hair_c, 4, 12
 			)
 		&"beanie_knit":
 			var beanie_c: Color = trim_c.lerp(Color("#2a2d36"), 0.25)
 			var cuff_c: Color = beanie_c.lerp(Color("#15161c"), 0.22)
-			_add_tapered_prism(
-				BONE_HEAD,
-				Vector3(0.0, top_y - hh * 0.08, 0.005),
-				Vector2(hw * 1.10, hd * 1.12),
-				Vector2(hw * 1.06, hd * 1.08),
-				hh * 0.22,
-				cuff_c,
-				0.88,
-				0.28
+			var cuff_p: PackedVector3Array = PackedVector3Array([
+				head_pos + Vector3(0.0, hh * 0.66, 0.008),
+				head_pos + Vector3(0.0, hh * 0.84, 0.010),
+			])
+			var cuff_r: PackedVector2Array = PackedVector2Array([
+				Vector2(hw * 0.55, hd * 0.56),
+				Vector2(hw * 0.54, hd * 0.55),
+			])
+			_add_smooth_loft(
+				12, cuff_p, cuff_r, PackedColorArray([MeshBuilder.tint_ao(cuff_c, 0.88), cuff_c]),
+				PackedInt32Array([BONE_HEAD, BONE_HEAD]),
+				PackedInt32Array([BONE_HEAD, BONE_HEAD]),
+				PackedFloat32Array([1.0, 1.0]), 2.05, false, false
 			)
-			_add_poly_dome(
-				BONE_HEAD,
-				Vector3(0.0, top_y + hh * 0.06, 0.015),
-				Vector3(hw * 0.56, hh * 0.36, hd * 0.58),
-				beanie_c,
-				3,
-				10
+			_add_smooth_ellipsoid(
+				BONE_HEAD, BONE_HEAD, 1.0,
+				Vector3(0.0, top_y + hh * 0.14, 0.020),
+				Vector3(hw * 0.54, hh * 0.36, hd * 0.55),
+				beanie_c, 3, 12
 			)
 		&"snapback_cap":
 			var cap_c: Color = Color("#242934")
-			_add_tapered_prism(
-				BONE_HEAD,
-				Vector3(0.0, top_y + hh * 0.01, 0.005),
-				Vector2(hw * 1.07, hd * 1.08),
-				Vector2(hw * 0.90, hd * 0.94),
-				hh * 0.32,
-				cap_c,
-				0.90,
-				0.30
+			_add_smooth_ellipsoid(
+				BONE_HEAD, BONE_HEAD, 1.0,
+				Vector3(0.0, top_y + hh * 0.08, 0.008),
+				Vector3(hw * 0.55, hh * 0.30, hd * 0.56),
+				cap_c, 3, 12
 			)
-			_add_skinned_box(
-				BONE_HEAD,
-				Vector3(0.0, top_y - hh * 0.11, -hd * 0.66),
-				Vector3(hw * 1.04, 0.024, hd * 0.56),
-				trim_c,
-				Vector3(0.06, 0.0, 0.0)
-			)
-			_add_skinned_box(
-				BONE_HEAD,
-				Vector3(0.0, top_y + hh * 0.19, 0.0),
-				Vector3(0.032, 0.020, 0.032),
-				trim_c
+			# Curved snapback brim
+			var brim_c: PackedVector3Array = PackedVector3Array([
+				head_pos + Vector3(0.0, hh * 0.72, -hd * 0.54),
+				head_pos + Vector3(0.0, hh * 0.75, -hd * 0.54),
+			])
+			var brim_r: PackedVector2Array = PackedVector2Array([
+				Vector2(hw * 0.53, hd * 0.34),
+				Vector2(hw * 0.51, hd * 0.32),
+			])
+			_add_smooth_loft(
+				10, brim_c, brim_r, PackedColorArray([MeshBuilder.tint_ao(trim_c, 0.88), trim_c]),
+				PackedInt32Array([BONE_HEAD, BONE_HEAD]),
+				PackedInt32Array([BONE_HEAD, BONE_HEAD]),
+				PackedFloat32Array([1.0, 1.0]), 2.2, true, true
 			)
 		_:
 			_build_hair_style(m, head_pos, &"short_fade", hair_c, trim_c)
 
 
-func _build_arms(
+func _add_smooth_cap_loft(
+	head_pos: Vector3,
+	hw: float,
+	hh: float,
+	hd: float,
+	start_frac: float,
+	r_scale: float,
+	top_scale: float,
+	top_c: Color,
+	side_c: Color
+) -> void:
+	var c_arr: PackedVector3Array = PackedVector3Array([
+		head_pos + Vector3(0.0, hh * start_frac, 0.012),
+		head_pos + Vector3(0.0, hh * 0.86, 0.014),
+		head_pos + Vector3(0.0, hh * 0.98, 0.022),
+		head_pos + Vector3(0.0, hh * 1.045 * top_scale, 0.025),
+	])
+	var r_arr: PackedVector2Array = PackedVector2Array([
+		Vector2(hw * 0.49 * r_scale, hd * 0.51 * r_scale),
+		Vector2(hw * 0.47 * r_scale, hd * 0.49 * r_scale),
+		Vector2(hw * 0.36 * r_scale, hd * 0.39 * r_scale),
+		Vector2(hw * 0.14 * r_scale, hd * 0.16 * r_scale),
+	])
+	_add_smooth_loft(
+		12, c_arr, r_arr,
+		PackedColorArray([side_c, top_c, top_c, top_c.lerp(Color.WHITE, 0.03)]),
+		PackedInt32Array([BONE_HEAD, BONE_HEAD, BONE_HEAD, BONE_HEAD]),
+		PackedInt32Array([BONE_HEAD, BONE_HEAD, BONE_HEAD, BONE_HEAD]),
+		PackedFloat32Array([1.0, 1.0, 1.0, 1.0]), 2.05, false, true
+	)
+
+
+func _build_continuous_arms_and_hands(
 	m: RigMetrics,
 	skin_c: Color,
 	primary: Color,
 	trim_c: Color,
 	acc_flags: Dictionary[String, bool]
 ) -> void:
-	var arm_r: float = 0.094 * m.h_scale * m.limb_scale
-	var forearm_r: float = 0.078 * m.h_scale * m.limb_scale
+	## Continuous 10-sided lofted arms running smoothly from deltoid cap -> bicep/tricep ->
+	## 3-ring blended elbow -> tapered forearm -> sculpted athletic hand (cupped palm, curved fingers, thumb)!
+	var hs: float = m.h_scale
+	var arm_r: float = 0.055 * hs * m.limb_scale
+	var fore_r: float = 0.046 * hs * m.limb_scale
 	var sleeve_c: Color = Color("#1c1f28") if acc_flags.get("black_sleeve", false) else trim_c.lerp(primary, 0.25)
 
 	for side_idx: int in range(2):
@@ -992,158 +881,136 @@ func _build_arms(
 		var sh_pos: Vector3 = m.joint_rest_globals[sh_bone]
 		var el_pos: Vector3 = m.joint_rest_globals[el_bone]
 		var wr_pos: Vector3 = m.joint_rest_globals[wr_bone]
-		var inward_sign: float = 1.0 if is_left else -1.0
+		var inward_s: float = 1.0 if is_left else -1.0
 
-		# 1) Natural sloped deltoid-trapezius bridge on chest + athletic sculpted deltoid cap on shoulder bone
-		_add_poly_dome(
-			BONE_CHEST,
-			sh_pos + Vector3(inward_sign * arm_r * 0.34, 0.010 * m.h_scale, 0.0),
-			Vector3(arm_r * 0.80, arm_r * 0.72, arm_r * 0.76),
-			skin_c,
-			2,
-			8
-		)
-		_add_poly_dome(
-			sh_bone,
-			sh_pos + Vector3(inward_sign * arm_r * 0.06, -0.012 * m.h_scale, 0.0),
-			Vector3(arm_r * 0.84, arm_r * 0.92, arm_r * 0.84),
-			skin_c,
-			2,
-			8
+		# Rounded sculpted deltoid cap seamlessly bridging chest into shoulder joint (chest <-> shoulder)
+		_add_smooth_ellipsoid(
+			sh_bone, BONE_CHEST, 0.62,
+			sh_pos + Vector3(inward_s * arm_r * 0.42, 0.008 * hs, 0.0),
+			Vector3(arm_r * 1.48, arm_r * 1.38, arm_r * 1.32),
+			skin_c.lerp(Color.WHITE, 0.03), 3, 10
 		)
 
-		# 2) Sculpted tapered upper arm (clean skin-to-sleeve split when sleeved -> zero overlap/notch!)
-		if not has_sleeve:
-			var upper_rings_c: PackedVector3Array = PackedVector3Array([
-				el_pos + Vector3(0.0, -0.010 * m.h_scale, 0.0),
-				sh_pos.lerp(el_pos, 0.45) + Vector3(0.0, 0.0, -0.004 * m.h_scale),
-				sh_pos + Vector3(0.0, -0.015 * m.h_scale, 0.0),
-			])
-			var upper_rings_s: PackedVector2Array = PackedVector2Array([
-				Vector2(arm_r * 0.78, arm_r * 0.80),
-				Vector2(arm_r * 1.02, arm_r * 1.08),
-				Vector2(arm_r * 1.12, arm_r * 1.08),
-			])
-			var upper_rings_col: PackedColorArray = PackedColorArray([
-				MeshBuilder.tint_ao(skin_c, 0.84),
-				skin_c,
-				skin_c.lerp(Color.WHITE, 0.03),
-			])
-			_add_lofted_tube(sh_bone, upper_rings_c, upper_rings_s, upper_rings_col, 0.30, true, true)
-		else:
-			var sleeve_top: Vector3 = sh_pos.lerp(el_pos, 0.30) + Vector3(0.0, 0.0, -0.002 * m.h_scale)
-			# Exposed upper deltoid skin flowing seamlessly into the compression sleeve cuff
-			var skin_top_c: PackedVector3Array = PackedVector3Array([
-				sleeve_top + Vector3(0.0, -0.004 * m.h_scale, 0.0),
-				sh_pos + Vector3(0.0, -0.015 * m.h_scale, 0.0),
-			])
-			var skin_top_s: PackedVector2Array = PackedVector2Array([
-				Vector2(arm_r * 1.02, arm_r * 1.04),
-				Vector2(arm_r * 1.12, arm_r * 1.08),
-			])
-			var skin_top_col: PackedColorArray = PackedColorArray([
-				MeshBuilder.tint_ao(skin_c, 0.90),
-				skin_c.lerp(Color.WHITE, 0.03),
-			])
-			_add_lofted_tube(sh_bone, skin_top_c, skin_top_s, skin_top_col, 0.30, true, true)
-
-			# Lower bicep shooting sleeve (clean 3-ring compression taper, no shoulder clipping!)
-			var sl_rings_c: PackedVector3Array = PackedVector3Array([
-				el_pos + Vector3(0.0, -0.010 * m.h_scale, 0.0),
-				sh_pos.lerp(el_pos, 0.56) + Vector3(0.0, 0.0, -0.004 * m.h_scale),
-				sleeve_top,
-			])
-			var sl_rings_s: PackedVector2Array = PackedVector2Array([
-				Vector2(arm_r * 0.78, arm_r * 0.80),
-				Vector2(arm_r * 1.01, arm_r * 1.06),
-				Vector2(arm_r * 1.06, arm_r * 1.08),
-			])
-			var sl_rings_col: PackedColorArray = PackedColorArray([
-				MeshBuilder.tint_ao(sleeve_c, 0.84),
-				sleeve_c,
-				sleeve_c.lerp(Color.WHITE, 0.04),
-			])
-			_add_lofted_tube(sh_bone, sl_rings_c, sl_rings_s, sl_rings_col, 0.30, true, true)
-
-		# 3) Sculpted tapered forearm (3-ring loft: lean wrist -> muscular upper-forearm bell -> elbow cap)
-		var lower_c: Color = sleeve_c if has_sleeve else skin_c
-		var fore_rings_c: PackedVector3Array = PackedVector3Array([
-			wr_pos + Vector3(0.0, -0.006 * m.h_scale, 0.0),
-			el_pos.lerp(wr_pos, 0.36),
-			el_pos + Vector3(0.0, 0.012 * m.h_scale, 0.0),
+		# Continuous 10-sided arm loft from upper deltoid all the way to wrist heel!
+		var sl_c: Color = sleeve_c if has_sleeve else skin_c
+		var arm_centers: PackedVector3Array = PackedVector3Array([
+			wr_pos + Vector3(0.0, -0.008 * hs, 0.0),                     # 0: wrist joint / hand heel
+			el_pos.lerp(wr_pos, 0.72),                                   # 1: lean lower forearm
+			el_pos.lerp(wr_pos, 0.34) + Vector3(0.0, 0.0, -0.003 * hs),  # 2: muscular brachioradialis bell
+			el_pos + Vector3(0.0, -0.022 * hs, 0.002 * hs),              # 3: lower elbow blend
+			el_pos + Vector3(0.0, 0.000, 0.003 * hs),                    # 4: elbow hinge center
+			el_pos + Vector3(0.0, 0.026 * hs, 0.0),                      # 5: upper elbow blend
+			sh_pos.lerp(el_pos, 0.56) + Vector3(0.0, 0.0, -0.004 * hs),  # 6: mid bicep/tricep swell
+			sh_pos.lerp(el_pos, 0.30),                                   # 7: sleeve cuff / lower deltoid
+			sh_pos.lerp(el_pos, 0.24),                                   # 8: upper deltoid transition
+			sh_pos + Vector3(inward_s * 0.012 * hs, 0.014 * hs, 0.0),    # 9: shoulder cap top
 		])
-		var fore_rings_s: PackedVector2Array = PackedVector2Array([
-			Vector2(forearm_r * 0.66, forearm_r * 0.72),
-			Vector2(forearm_r * 1.04, forearm_r * 1.02),
-			Vector2(forearm_r * 0.94, forearm_r * 0.94),
+		var arm_radii: PackedVector2Array = PackedVector2Array([
+			Vector2(fore_r * 0.64, fore_r * 0.74),
+			Vector2(fore_r * 0.78, fore_r * 0.84),
+			Vector2(fore_r * 1.04, fore_r * 1.02),
+			Vector2(fore_r * 0.94, fore_r * 0.96),
+			Vector2(arm_r * 0.84, arm_r * 0.88),
+			Vector2(arm_r * 0.90, arm_r * 0.94),
+			Vector2(arm_r * 1.06, arm_r * 1.12),
+			Vector2(arm_r * 1.04, arm_r * 1.06),
+			Vector2(arm_r * 1.12, arm_r * 1.10),
+			Vector2(arm_r * 0.96, arm_r * 0.94),
 		])
-		var fore_rings_col: PackedColorArray = PackedColorArray([
-			MeshBuilder.tint_ao(lower_c, 0.85),
-			lower_c,
-			MeshBuilder.tint_ao(lower_c, 0.92),
+		var arm_cols: PackedColorArray = PackedColorArray([
+			MeshBuilder.tint_ao(sl_c, 0.86),
+			MeshBuilder.tint_ao(sl_c, 0.92),
+			sl_c,
+			MeshBuilder.tint_ao(sl_c, 0.94),
+			MeshBuilder.tint_ao(sl_c, 0.90),
+			MeshBuilder.tint_ao(sl_c, 0.94),
+			sl_c,
+			sl_c.lerp(Color.WHITE, 0.04) if has_sleeve else skin_c,
+			skin_c,
+			skin_c.lerp(Color.WHITE, 0.03),
 		])
-		_add_lofted_tube(el_bone, fore_rings_c, fore_rings_s, fore_rings_col, 0.30, true, true)
+		var arm_ba: PackedInt32Array = PackedInt32Array([
+			wr_bone, el_bone, el_bone, el_bone, el_bone,
+			sh_bone, sh_bone, sh_bone, sh_bone, sh_bone,
+		])
+		var arm_bb: PackedInt32Array = PackedInt32Array([
+			el_bone, wr_bone, el_bone, sh_bone, sh_bone,
+			el_bone, sh_bone, sh_bone, BONE_CHEST, BONE_CHEST,
+		])
+		var arm_wa: PackedFloat32Array = PackedFloat32Array([
+			0.62, 0.90, 1.00, 0.80, 0.50,
+			0.78, 1.00, 1.00, 0.88, 0.62,
+		])
+		_add_smooth_loft(10, arm_centers, arm_radii, arm_cols, arm_ba, arm_bb, arm_wa, 2.0, true, true)
 
 		# Optional athletic wristband
 		if acc_flags.get("wristbands", false):
-			_add_tapered_prism(
-				el_bone,
-				wr_pos + Vector3(0.0, 0.036 * m.h_scale, 0.0),
-				Vector2(forearm_r * 0.84, forearm_r * 0.86),
-				Vector2(forearm_r * 0.88, forearm_r * 0.90),
-				0.056 * m.h_scale,
-				trim_c,
-				0.94,
-				0.30
+			var wb_c: PackedVector3Array = PackedVector3Array([
+				wr_pos + Vector3(0.0, 0.012 * hs, 0.0),
+				wr_pos + Vector3(0.0, 0.064 * hs, 0.0),
+			])
+			var wb_r: PackedVector2Array = PackedVector2Array([
+				Vector2(fore_r * 0.78, fore_r * 0.86),
+				Vector2(fore_r * 0.84, fore_r * 0.90),
+			])
+			_add_smooth_loft(
+				10, wb_c, wb_r, PackedColorArray([MeshBuilder.tint_ao(trim_c, 0.92), trim_c]),
+				PackedInt32Array([el_bone, el_bone]),
+				PackedInt32Array([wr_bone, el_bone]),
+				PackedFloat32Array([0.82, 1.0]), 2.0, true, true
 			)
 
-		# 4) Relaxed athletic hand (angled metacarpal palm + gently curved finger cluster + opposing thumb)
-		# Naturally hangs open/relaxed & cups a basketball cleanly when IK-lite snaps wrist onto BallRig!
-		var palm_h: float = 0.072 * m.h_scale
-		var finger_h: float = 0.068 * m.h_scale
-		var palm_w: float = 0.034 * m.h_scale
-		var palm_d: float = 0.074 * m.h_scale
-		var curl_x: float = inward_sign * 0.014 * m.h_scale
-
-		# Palm wedge angled subtly inward toward thigh/ball
-		_add_skinned_box(
-			wr_bone,
-			wr_pos + Vector3(inward_sign * 0.004 * m.h_scale, -palm_h * 0.50, -0.004 * m.h_scale),
-			Vector3(palm_w, palm_h, palm_d),
+		# Sculpted athletic hand (contoured metacarpal palm + tapered curved finger block + articulated thumb)
+		var palm_len: float = 0.076 * hs
+		var fing_len: float = 0.070 * hs
+		var hand_c: PackedVector3Array = PackedVector3Array([
+			wr_pos + Vector3(inward_s * 0.022 * hs, -palm_len - fing_len, -0.014 * hs), # 0: fingertips
+			wr_pos + Vector3(inward_s * 0.016 * hs, -palm_len - fing_len * 0.45, -0.010 * hs), # 1: mid-fingers curl
+			wr_pos + Vector3(inward_s * 0.008 * hs, -palm_len, -0.004 * hs),           # 2: knuckles
+			wr_pos + Vector3(inward_s * 0.003 * hs, -palm_len * 0.45, -0.002 * hs),    # 3: mid palm
+			wr_pos + Vector3(0.0, -0.004 * hs, 0.0),                                   # 4: wrist base
+		])
+		var hand_r: PackedVector2Array = PackedVector2Array([
+			Vector2(0.010 * hs, 0.026 * hs),
+			Vector2(0.014 * hs, 0.036 * hs),
+			Vector2(0.018 * hs, 0.042 * hs),
+			Vector2(0.020 * hs, 0.040 * hs),
+			Vector2(fore_r * 0.62, fore_r * 0.72),
+		])
+		var hand_col: PackedColorArray = PackedColorArray([
+			MeshBuilder.tint_ao(skin_c, 0.84),
+			MeshBuilder.tint_ao(skin_c, 0.88),
 			skin_c,
-			Vector3(0.04, 0.0, inward_sign * 0.10),
-			0.90
-		)
-		# Gently curved tapered finger cluster (open athletic cup, not a clenched square fist!)
-		_add_skinned_box(
-			wr_bone,
-			wr_pos + Vector3(curl_x, -palm_h - finger_h * 0.42, -0.010 * m.h_scale),
-			Vector3(palm_w * 0.78, finger_h, palm_d * 0.88),
-			skin_c.lerp(Color("#1a1410"), 0.05),
-			Vector3(0.14, 0.0, inward_sign * 0.34),
-			0.84
-		)
-		# Articulated opposing thumb angled forward-inward ready to grip/cup the basketball
-		_add_skinned_box(
-			wr_bone,
-			wr_pos + Vector3(inward_sign * 0.016 * m.h_scale, -palm_h * 0.52, -palm_d * 0.54),
-			Vector3(0.024 * m.h_scale, 0.058 * m.h_scale, 0.026 * m.h_scale),
 			skin_c,
-			Vector3(-0.36, 0.0, inward_sign * 0.32),
-			0.88
+			MeshBuilder.tint_ao(skin_c, 0.90),
+		])
+		_add_smooth_loft(
+			8, hand_c, hand_r, hand_col,
+			PackedInt32Array([wr_bone, wr_bone, wr_bone, wr_bone, wr_bone]),
+			PackedInt32Array([wr_bone, wr_bone, wr_bone, wr_bone, el_bone]),
+			PackedFloat32Array([1.0, 1.0, 1.0, 1.0, 0.72]), 2.15, true, true
 		)
+		# Articulated opposing thumb angled forward-inward
+		var th_base: Vector3 = wr_pos + Vector3(inward_s * 0.008 * hs, -palm_len * 0.30, -0.030 * hs)
+		var th_mid: Vector3 = wr_pos + Vector3(inward_s * 0.018 * hs, -palm_len * 0.68, -0.046 * hs)
+		var th_tip: Vector3 = wr_pos + Vector3(inward_s * 0.024 * hs, -palm_len * 0.98, -0.054 * hs)
+		_add_smooth_capsule(wr_bone, wr_bone, 1.0, th_base, th_mid, 0.013 * hs, skin_c, 6)
+		_add_smooth_capsule(wr_bone, wr_bone, 1.0, th_mid, th_tip, 0.010 * hs, MeshBuilder.tint_ao(skin_c, 0.90), 6)
 
 
-func _build_legs_and_sneakers(
+func _build_continuous_shorts_legs_and_sneakers(
 	m: RigMetrics,
 	skin_c: Color,
 	primary: Color,
+	shorts_c: Color,
 	trim_c: Color,
 	acc_flags: Dictionary[String, bool]
 ) -> void:
-	var shorts_c: Color = primary.lerp(Color("#10131A"), 0.08)
-	var thigh_r: float = 0.138 * m.h_scale * m.limb_scale
-	var calf_r: float = 0.102 * m.h_scale * m.limb_scale
+	## Organically draped basketball shorts (hips <-> hip) flowing into continuous 10-sided
+	## sculpted legs (hip <-> knee <-> ankle) and sleek contoured basketball sneakers grounded at Y = 0.0!
+	var hs: float = m.h_scale
+	var thigh_r: float = 0.078 * hs * m.limb_scale
+	var calf_r: float = 0.059 * hs * m.limb_scale
 
 	var has_knee_pads: bool = acc_flags.get("knee_pads", false)
 	var has_calf_sleeves: bool = acc_flags.get("calf_sleeves", false)
@@ -1163,121 +1030,125 @@ func _build_legs_and_sneakers(
 		var hip_pos: Vector3 = m.joint_rest_globals[hip_bone]
 		var knee_pos: Vector3 = m.joint_rest_globals[knee_bone]
 		var ankle_pos: Vector3 = m.joint_rest_globals[ankle_bone]
-		var side_sign: float = -1.0 if is_left else 1.0
+		var side_s: float = -1.0 if is_left else 1.0
 
-		# 1) Athletic loose-fit basketball shorts leg with natural slight hem flare (3-ring loft)
-		var shorts_len: float = m.thigh_len * 0.84
-		var sh_rings_c: PackedVector3Array = PackedVector3Array([
-			hip_pos + Vector3(side_sign * 0.008 * m.h_scale, -shorts_len, 0.0),
-			hip_pos + Vector3(side_sign * 0.004 * m.h_scale, -shorts_len * 0.48, 0.0),
-			hip_pos + Vector3(0.0, 0.020 * m.h_scale, 0.0),
+		# 1) Draped 12-sided athletic basketball shorts leg smoothly blended out of pelvis (hips <-> hip)
+		var shorts_len: float = m.thigh_len * 0.80
+		var sh_centers: PackedVector3Array = PackedVector3Array([
+			hip_pos + Vector3(side_s * 0.008 * hs, -shorts_len, 0.0),               # 0: hem trim bottom
+			hip_pos + Vector3(side_s * 0.008 * hs, -shorts_len + 0.018 * hs, 0.0),  # 1: hem trim top
+			hip_pos + Vector3(side_s * 0.007 * hs, -shorts_len + 0.022 * hs, 0.0),  # 2: sharp cloth break!
+			hip_pos + Vector3(side_s * 0.004 * hs, -shorts_len * 0.54, 0.002 * hs), # 3: mid-thigh drape
+			hip_pos + Vector3(side_s * 0.002 * hs, -shorts_len * 0.22, 0.004 * hs), # 4: upper thigh
+			hip_pos + Vector3(0.0, 0.032 * hs, 0.004 * hs),                         # 5: hip socket blend into pelvis
 		])
-		var sh_rings_s: PackedVector2Array = PackedVector2Array([
-			Vector2(thigh_r * 1.32, thigh_r * 1.28), # Natural subtle basketball shorts hem flare!
-			Vector2(thigh_r * 1.22, thigh_r * 1.22),
+		var sh_radii: PackedVector2Array = PackedVector2Array([
+			Vector2(thigh_r * 1.28, thigh_r * 1.24),
+			Vector2(thigh_r * 1.28, thigh_r * 1.24),
+			Vector2(thigh_r * 1.26, thigh_r * 1.22),
+			Vector2(thigh_r * 1.20, thigh_r * 1.20),
 			Vector2(thigh_r * 1.16, thigh_r * 1.18),
+			Vector2(thigh_r * 1.14, thigh_r * 1.16),
 		])
-		var sh_rings_col: PackedColorArray = PackedColorArray([
-			MeshBuilder.tint_ao(shorts_c, 0.80),
-			MeshBuilder.tint_ao(shorts_c, 0.90),
+		var sh_cols: PackedColorArray = PackedColorArray([
+			trim_c,
+			trim_c,
+			MeshBuilder.tint_ao(shorts_c, 0.84),
+			MeshBuilder.tint_ao(shorts_c, 0.92),
+			shorts_c,
 			shorts_c,
 		])
-		_add_lofted_tube(hip_bone, sh_rings_c, sh_rings_s, sh_rings_col, 0.26, true, true)
+		var sh_ba: PackedInt32Array = PackedInt32Array([hip_bone, hip_bone, hip_bone, hip_bone, hip_bone, BONE_HIPS])
+		var sh_bb: PackedInt32Array = PackedInt32Array([hip_bone, hip_bone, hip_bone, hip_bone, BONE_HIPS, hip_bone])
+		var sh_wa: PackedFloat32Array = PackedFloat32Array([1.00, 1.00, 1.00, 0.95, 0.72, 0.68])
+		_add_smooth_loft(12, sh_centers, sh_radii, sh_cols, sh_ba, sh_bb, sh_wa, 2.15, true, true)
 
-		# Clean angled shorts side-panel stripe & slim athletic hem piping
-		_suppress_outline = true
-		_add_skinned_box(
-			hip_bone,
-			hip_pos + Vector3(side_sign * thigh_r * 0.615, -shorts_len * 0.48, 0.0),
-			Vector3(0.022 * m.h_scale, shorts_len * 0.92, thigh_r * 0.34),
-			trim_c,
-			Vector3(0.0, 0.0, side_sign * 0.05)
-		)
-		_suppress_outline = false
-		_add_tapered_prism(
-			hip_bone,
-			hip_pos + Vector3(side_sign * 0.008 * m.h_scale, -shorts_len + 0.012 * m.h_scale, 0.0),
-			Vector2(thigh_r * 1.34, thigh_r * 1.30),
-			Vector2(thigh_r * 1.32, thigh_r * 1.28),
-			0.022 * m.h_scale,
-			trim_c,
-			0.92,
-			0.26
+		# Sleek angled side stripe down outer shorts leg
+		_add_smooth_capsule(
+			hip_bone, BONE_HIPS, 0.88,
+			hip_pos + Vector3(side_s * thigh_r * 1.24, -shorts_len + 0.025 * hs, 0.0),
+			hip_pos + Vector3(side_s * thigh_r * 1.16, -0.015 * hs, 0.0),
+			0.015 * hs, trim_c, 6
 		)
 
-		# 2) Exposed athletic lower thigh / quad tapering seamlessly into the knee joint
-		_add_tapered_prism(
-			hip_bone,
-			knee_pos + Vector3(0.0, 0.055 * m.h_scale, 0.0),
-			Vector2(calf_r * 1.06, calf_r * 1.08),
-			Vector2(thigh_r * 0.92, thigh_r * 0.94),
-			0.14 * m.h_scale,
-			skin_c,
-			0.82,
-			0.30
-		)
-
-		# 3) Sculpted lower leg (4-ring loft: knee cap -> athletic rear-shifted calf bell -> lean Achilles ankle)
+		# 2) Continuous 10-sided sculpted athletic leg: inner thigh -> quad -> 3-ring blended knee ->
+		#    gastrocnemius calf swell -> crew sock -> ankle joint!
 		var calf_c: Color = Color("#f4f6f8") if has_calf_sleeves else skin_c
-		var calf_rings_c: PackedVector3Array = PackedVector3Array([
-			ankle_pos + Vector3(0.0, 0.018 * m.h_scale, 0.0),
-			ankle_pos.lerp(knee_pos, 0.35) + Vector3(0.0, 0.0, 0.006 * m.h_scale),
-			ankle_pos.lerp(knee_pos, 0.68) + Vector3(0.0, 0.0, 0.014 * m.h_scale), # Natural gastrocnemius swell!
-			knee_pos + Vector3(0.0, 0.014 * m.h_scale, -0.004 * m.h_scale),
-		])
-		var calf_rings_s: PackedVector2Array = PackedVector2Array([
-			Vector2(calf_r * 0.72, calf_r * 0.78),
-			Vector2(calf_r * 0.94, calf_r * 0.98),
-			Vector2(calf_r * 1.12, calf_r * 1.18),
-			Vector2(calf_r * 1.04, calf_r * 1.06),
-		])
-		var calf_rings_col: PackedColorArray = PackedColorArray([
-			MeshBuilder.tint_ao(calf_c, 0.84),
-			MeshBuilder.tint_ao(calf_c, 0.90),
-			calf_c,
-			MeshBuilder.tint_ao(calf_c, 0.92),
-		])
-		_add_lofted_tube(knee_bone, calf_rings_c, calf_rings_s, calf_rings_col, 0.30, true, true)
-
-		# Optional knee pad (e.g. Andre "Anvil" Thorne)
-		if has_knee_pads:
-			_add_tapered_prism(
-				knee_bone,
-				knee_pos + Vector3(0.0, -0.018 * m.h_scale, -0.010 * m.h_scale),
-				Vector2(calf_r * 1.18, calf_r * 1.24),
-				Vector2(calf_r * 1.22, calf_r * 1.26),
-				0.13 * m.h_scale,
-				Color("#1c1f28"),
-				0.84,
-				0.28
-			)
-
-		# 4) Athletic crew socks (mismatched height & color when enabled)
 		var sock_h: float = m.shin_len * (0.44 if (mismatched_socks and is_left) else 0.32)
 		var sock_c: Color = trim_c if (mismatched_socks and not is_left) else Color("#f1f5f9")
 		var stripe_c: Color = primary if (mismatched_socks and not is_left) else trim_c
-		_add_tapered_prism(
-			knee_bone,
-			ankle_pos + Vector3(0.0, sock_h * 0.50, 0.002 * m.h_scale),
-			Vector2(calf_r * 0.80, calf_r * 0.85),
-			Vector2(calf_r * 0.94, calf_r * 0.98),
-			sock_h,
-			sock_c,
-			0.88,
-			0.30
-		)
-		_add_tapered_prism(
-			knee_bone,
-			ankle_pos + Vector3(0.0, sock_h * 0.85, 0.002 * m.h_scale),
-			Vector2(calf_r * 0.97, calf_r * 1.01),
-			Vector2(calf_r * 0.98, calf_r * 1.02),
-			0.024 * m.h_scale,
-			stripe_c,
-			0.94,
-			0.30
-		)
 
-		# 5) Chunkier sculpted two-tone high-top basketball sneakers grounded flush at Y = 0.0
+		var leg_centers: PackedVector3Array = PackedVector3Array([
+			ankle_pos + Vector3(0.0, 0.008 * hs, 0.0),                                # 0: ankle socket (inside collar)
+			ankle_pos + Vector3(0.0, sock_h * 0.80, 0.002 * hs),                      # 1: sock body
+			ankle_pos + Vector3(0.0, sock_h * 0.84, 0.002 * hs),                      # 2: stripe bottom (sharp!)
+			ankle_pos + Vector3(0.0, sock_h * 0.96, 0.003 * hs),                      # 3: sock stripe top
+			ankle_pos + Vector3(0.0, sock_h + 0.004 * hs, 0.004 * hs),                # 4: lower calf above sock (sharp!)
+			ankle_pos.lerp(knee_pos, 0.66) + Vector3(0.0, 0.0, 0.014 * hs),           # 5: gastrocnemius calf bell!
+			knee_pos + Vector3(0.0, -0.032 * hs, 0.002 * hs),                         # 6: below knee blend
+			knee_pos + Vector3(0.0, 0.000, -0.006 * hs),                              # 7: kneecap / hinge center
+			knee_pos + Vector3(0.0, 0.042 * hs, -0.002 * hs),                         # 8: lower quad above knee
+			hip_pos.lerp(knee_pos, 0.56),                                             # 9: upper quad inside shorts
+		])
+		var leg_radii: PackedVector2Array = PackedVector2Array([
+			Vector2(calf_r * 0.78, calf_r * 0.84),
+			Vector2(calf_r * 0.90, calf_r * 0.95),
+			Vector2(calf_r * 0.92, calf_r * 0.97),
+			Vector2(calf_r * 0.95, calf_r * 0.99),
+			Vector2(calf_r * 0.93, calf_r * 0.97),
+			Vector2(calf_r * 1.12, calf_r * 1.18),
+			Vector2(calf_r * 0.98, calf_r * 1.02),
+			Vector2(calf_r * 1.02, calf_r * 1.06),
+			Vector2(calf_r * 1.10, calf_r * 1.14),
+			Vector2(thigh_r * 0.96, thigh_r * 0.98),
+		])
+		var leg_cols: PackedColorArray = PackedColorArray([
+			MeshBuilder.tint_ao(sock_c, 0.88),
+			sock_c,
+			stripe_c,
+			stripe_c,
+			MeshBuilder.tint_ao(calf_c, 0.90),
+			calf_c,
+			MeshBuilder.tint_ao(calf_c, 0.94),
+			skin_c if not has_calf_sleeves else calf_c,
+			skin_c,
+			MeshBuilder.tint_ao(skin_c, 0.86),
+		])
+		var leg_ba: PackedInt32Array = PackedInt32Array([
+			ankle_bone, knee_bone, knee_bone, knee_bone, knee_bone,
+			knee_bone,  knee_bone, knee_bone, hip_bone,  hip_bone,
+		])
+		var leg_bb: PackedInt32Array = PackedInt32Array([
+			knee_bone, ankle_bone, knee_bone, knee_bone, knee_bone,
+			knee_bone, hip_bone,   hip_bone,  knee_bone, hip_bone,
+		])
+		var leg_wa: PackedFloat32Array = PackedFloat32Array([
+			0.55, 0.88, 0.96, 1.00, 1.00,
+			1.00, 0.82, 0.50, 0.80, 1.00,
+		])
+		_add_smooth_loft(10, leg_centers, leg_radii, leg_cols, leg_ba, leg_bb, leg_wa, 2.0, true, true)
+
+		# Optional sculpted athletic knee pad (smoothly blended across knee joint!)
+		if has_knee_pads:
+			var kp_c: PackedVector3Array = PackedVector3Array([
+				knee_pos + Vector3(0.0, -0.068 * hs, -0.004 * hs),
+				knee_pos + Vector3(0.0, 0.000, -0.012 * hs),
+				knee_pos + Vector3(0.0, 0.062 * hs, -0.006 * hs),
+			])
+			var kp_r: PackedVector2Array = PackedVector2Array([
+				Vector2(calf_r * 1.10, calf_r * 1.16),
+				Vector2(calf_r * 1.18, calf_r * 1.24),
+				Vector2(calf_r * 1.14, calf_r * 1.20),
+			])
+			var pad_c: Color = Color("#1c1f28")
+			_add_smooth_loft(
+				10, kp_c, kp_r, PackedColorArray([MeshBuilder.tint_ao(pad_c, 0.88), pad_c, pad_c]),
+				PackedInt32Array([knee_bone, knee_bone, hip_bone]),
+				PackedInt32Array([hip_bone,  hip_bone,  knee_bone]),
+				PackedFloat32Array([0.85, 0.50, 0.82]), 2.05, true, true
+			)
+
+		# 3) Sleek contoured modern basketball sneaker grounded flush at Y = 0.0
 		var shoe_upper: Color = primary.lerp(Color("#f8fafc"), 0.14)
 		var shoe_accent: Color = trim_c
 		if yellow_kicks:
@@ -1295,184 +1166,163 @@ func _build_legs_and_sneakers(
 		elif midnight_volt_kicks:
 			shoe_upper = Color("#1c2230")
 			shoe_accent = Color("#a3e635")
-		_build_high_top_sneaker(ankle_bone, ankle_pos, m.h_scale, shoe_upper, shoe_accent)
+		_build_contoured_basketball_sneaker(ankle_bone, ankle_pos, hs, shoe_upper, shoe_accent)
 
 
-func _build_high_top_sneaker(
+func _build_contoured_basketball_sneaker(
 	ankle_bone: int,
 	ankle_pos: Vector3,
-	h_scale: float,
+	hs: float,
 	upper_c: Color,
 	accent_c: Color
 ) -> void:
-	var foot_w: float = 0.132 * h_scale
-	var foot_l: float = 0.308 * h_scale
-	var foot_z_off: float = -0.058 * h_scale # Toes point cleanly toward -Z (forward)
+	## Sleek 10-sided contoured modern basketball sneaker with sculpted sole curve, midsole,
+	## rounded vamp/toe box, heel counter, padded ankle collar, and angled tongue (flush at Y = 0.0).
+	var foot_w: float = 0.128 * hs
+	var foot_l: float = 0.304 * hs
+	var foot_z_off: float = -0.056 * hs
 	var base_xz: Vector3 = Vector3(ankle_pos.x, 0.0, ankle_pos.z)
 	var outsole_c: Color = Color("#1b1f29").lerp(accent_c, 0.12)
 	var midsole_c: Color = Color("#f4f5f7")
 
-	# 1) Distinct dark traction rubber outsole grounded flush at Y = 0.0
-	_add_tapered_prism(
-		ankle_bone,
-		base_xz + Vector3(0.0, 0.008 * h_scale, foot_z_off),
-		Vector2(foot_w * 1.07, foot_l * 1.05),
-		Vector2(foot_w * 1.04, foot_l * 1.03),
-		0.016 * h_scale,
+	# Continuous 10-sided sole -> crisp midsole -> upper vamp -> collar base
+	var shoe_c: PackedVector3Array = PackedVector3Array([
+		base_xz + Vector3(0.0, 0.000, foot_z_off),                      # 0: flat traction outsole bottom (EXACT Y=0!)
+		base_xz + Vector3(0.0, 0.013 * hs, foot_z_off),                 # 1: outsole top
+		base_xz + Vector3(0.0, 0.016 * hs, foot_z_off + 0.002 * hs),    # 2: midsole bottom (sharp break!)
+		base_xz + Vector3(0.0, 0.036 * hs, foot_z_off + 0.006 * hs),    # 3: midsole top
+		base_xz + Vector3(0.0, 0.040 * hs, foot_z_off + 0.010 * hs),    # 4: upper vamp base (sharp break!)
+		base_xz + Vector3(0.0, 0.068 * hs, foot_z_off + 0.024 * hs),    # 5: sleek vamp mid-rise
+		base_xz + Vector3(0.0, 0.094 * hs, foot_z_off + 0.044 * hs),    # 6: upper arch / instep
+		base_xz + Vector3(0.0, 0.132 * hs, 0.012 * hs),                 # 7: padded ankle collar
+		base_xz + Vector3(0.0, 0.136 * hs, 0.014 * hs),                 # 8: collar rim base (sharp!)
+		base_xz + Vector3(0.0, 0.150 * hs, 0.016 * hs),                 # 9: collar rim top
+	])
+	var shoe_r: PackedVector2Array = PackedVector2Array([
+		Vector2(foot_w * 0.52, foot_l * 0.51),
+		Vector2(foot_w * 0.53, foot_l * 0.52),
+		Vector2(foot_w * 0.52, foot_l * 0.50),
+		Vector2(foot_w * 0.51, foot_l * 0.49),
+		Vector2(foot_w * 0.50, foot_l * 0.47),
+		Vector2(foot_w * 0.47, foot_l * 0.42),
+		Vector2(foot_w * 0.43, foot_l * 0.31),
+		Vector2(foot_w * 0.44, foot_l * 0.21),
+		Vector2(foot_w * 0.43, foot_l * 0.20),
+		Vector2(foot_w * 0.41, foot_l * 0.19),
+	])
+	var shoe_col: PackedColorArray = PackedColorArray([
+		MeshBuilder.tint_ao(outsole_c, 0.80),
 		outsole_c,
-		0.76,
-		0.26
-	)
-
-	# 2) Chunky sculpted midsole wedge (thicker heel cushion tapering forward into agile toe bevel)
-	_add_tapered_prism(
-		ankle_bone,
-		base_xz + Vector3(0.0, 0.028 * h_scale, foot_z_off + 0.004 * h_scale),
-		Vector2(foot_w * 1.04, foot_l * 1.02),
-		Vector2(foot_w * 0.98, foot_l * 0.96),
-		0.028 * h_scale,
 		midsole_c,
-		0.84,
-		0.26
-	)
-	# Heel wedge midsole riser for authentic basketball Air-sole profile
-	_add_tapered_prism(
-		ankle_bone,
-		base_xz + Vector3(0.0, 0.044 * h_scale, foot_z_off + foot_l * 0.22),
-		Vector2(foot_w * 0.99, foot_l * 0.52),
-		Vector2(foot_w * 0.94, foot_l * 0.46),
-		0.022 * h_scale,
-		midsole_c.lerp(accent_c, 0.12),
-		0.86,
-		0.26
-	)
-
-	# 3) Sculpted sneaker upper & rounded toe box
-	var upper_rings_c: PackedVector3Array = PackedVector3Array([
-		base_xz + Vector3(0.0, 0.040 * h_scale, foot_z_off + 0.004 * h_scale),
-		base_xz + Vector3(0.0, 0.068 * h_scale, foot_z_off + 0.016 * h_scale),
-		base_xz + Vector3(0.0, 0.094 * h_scale, foot_z_off + 0.036 * h_scale),
-	])
-	var upper_rings_s: PackedVector2Array = PackedVector2Array([
-		Vector2(foot_w * 0.98, foot_l * 0.96),
-		Vector2(foot_w * 0.92, foot_l * 0.84),
-		Vector2(foot_w * 0.82, foot_l * 0.62),
-	])
-	var upper_rings_col: PackedColorArray = PackedColorArray([
-		MeshBuilder.tint_ao(upper_c, 0.85),
+		midsole_c,
+		MeshBuilder.tint_ao(upper_c, 0.90),
 		upper_c,
-		upper_c.lerp(Color.WHITE, 0.06),
+		upper_c.lerp(Color.WHITE, 0.05),
+		upper_c.lerp(Color.WHITE, 0.07),
+		accent_c,
+		accent_c,
 	])
-	_add_lofted_tube(ankle_bone, upper_rings_c, upper_rings_s, upper_rings_col, 0.28, false, true)
+	var b_a: PackedInt32Array = PackedInt32Array([ankle_bone, ankle_bone, ankle_bone, ankle_bone, ankle_bone, ankle_bone, ankle_bone, ankle_bone, ankle_bone, ankle_bone])
+	var w_a: PackedFloat32Array = PackedFloat32Array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+	_add_smooth_loft(10, shoe_c, shoe_r, shoe_col, b_a, b_a, w_a, 2.25, true, true)
 
-	# Contrasting two-tone toe-box mudguard cap (distinct Street-2K kicks silhouette!)
-	_add_tapered_prism(
-		ankle_bone,
-		base_xz + Vector3(0.0, 0.052 * h_scale, foot_z_off - foot_l * 0.30),
-		Vector2(foot_w * 0.96, foot_l * 0.34),
-		Vector2(foot_w * 0.82, foot_l * 0.24),
-		0.032 * h_scale,
-		accent_c,
-		0.88,
-		0.32
+	# Sleek rounded toe-box cap accent & structured heel counter
+	_add_smooth_ellipsoid(
+		ankle_bone, ankle_bone, 1.0,
+		base_xz + Vector3(0.0, 0.044 * hs, foot_z_off - foot_l * 0.30),
+		Vector3(foot_w * 0.47, 0.028 * hs, foot_l * 0.20),
+		accent_c, 2, 10
 	)
-
-	# 4) Sculpted padded high-top ankle collar cuff
-	_add_tapered_prism(
-		ankle_bone,
-		base_xz + Vector3(0.0, 0.120 * h_scale, 0.014 * h_scale),
-		Vector2(foot_w * 0.92, foot_l * 0.44),
-		Vector2(foot_w * 0.88, foot_l * 0.40),
-		0.070 * h_scale,
-		upper_c.lerp(Color.WHITE, 0.06),
-		0.90,
-		0.28
+	_add_smooth_ellipsoid(
+		ankle_bone, ankle_bone, 1.0,
+		base_xz + Vector3(0.0, 0.072 * hs, foot_z_off + foot_l * 0.41),
+		Vector3(foot_w * 0.48, 0.044 * hs, 0.042 * hs),
+		accent_c.lerp(Color("#14171f"), 0.12), 2, 10
 	)
-	# Contrasting collar top rim pad
-	_add_tapered_prism(
-		ankle_bone,
-		base_xz + Vector3(0.0, 0.156 * h_scale, 0.018 * h_scale),
-		Vector2(foot_w * 0.90, foot_l * 0.40),
-		Vector2(foot_w * 0.84, foot_l * 0.36),
-		0.018 * h_scale,
-		accent_c,
-		0.92,
-		0.30
+	# Dynamic side quarter accent ribbon & sculpted tongue
+	for side: int in [-1, 1]:
+		var sf: float = float(side)
+		_add_smooth_capsule(
+			ankle_bone, ankle_bone, 1.0,
+			base_xz + Vector3(sf * foot_w * 0.46, 0.056 * hs, foot_z_off - foot_l * 0.14),
+			base_xz + Vector3(sf * foot_w * 0.45, 0.074 * hs, foot_z_off + foot_l * 0.24),
+			0.012 * hs, accent_c, 5
+		)
+	_add_smooth_capsule(
+		ankle_bone, ankle_bone, 1.0,
+		base_xz + Vector3(0.0, 0.088 * hs, foot_z_off - 0.016 * hs),
+		base_xz + Vector3(0.0, 0.152 * hs, foot_z_off + 0.022 * hs),
+		foot_w * 0.24, accent_c, 6
 	)
 
-	# 5) Structured heel counter, protruding angled high-top tongue & dynamic quarter side panels
-	_add_skinned_box(
-		ankle_bone,
-		base_xz + Vector3(0.0, 0.074 * h_scale, foot_z_off + foot_l * 0.44),
-		Vector3(foot_w * 1.00, 0.068 * h_scale, 0.064 * h_scale),
-		accent_c,
-		Vector3(0.08, 0.0, 0.0),
-		0.86
-	)
-	_add_skinned_box(
-		ankle_bone,
-		base_xz + Vector3(0.0, 0.132 * h_scale, foot_z_off - 0.008 * h_scale),
-		Vector3(foot_w * 0.62, 0.084 * h_scale, 0.032 * h_scale),
-		accent_c,
-		Vector3(-0.32, 0.0, 0.0),
-		0.92
-	)
-	# Dynamic side quarter stripe & lace panel (outline suppressed so clean graphics stay razor sharp)
-	_suppress_outline = true
-	_add_skinned_box(
-		ankle_bone,
-		base_xz + Vector3(0.0, 0.066 * h_scale, foot_z_off - 0.006 * h_scale),
-		Vector3(foot_w * 0.98, 0.022 * h_scale, foot_l * 0.48),
-		accent_c,
-		Vector3(0.10, 0.0, 0.0)
-	)
-	_add_skinned_box(
-		ankle_bone,
-		base_xz + Vector3(0.0, 0.092 * h_scale, foot_z_off - 0.035 * h_scale),
-		Vector3(foot_w * 0.50, 0.018 * h_scale, foot_l * 0.26),
-		midsole_c,
-		Vector3(-0.42, 0.0, 0.0)
-	)
-	_suppress_outline = false
 
-
-func _add_lofted_tube(
-	bone_idx: int,
+func _add_smooth_loft(
+	segs: int,
 	ring_centers: PackedVector3Array,
-	ring_sizes: PackedVector2Array,
+	ring_radii: PackedVector2Array,
 	ring_colors: PackedColorArray,
-	bevel_ratio: float = 0.28,
+	ring_bone_a: PackedInt32Array,
+	ring_bone_b: PackedInt32Array,
+	ring_weight_a: PackedFloat32Array,
+	superellipse_p: float = 2.0,
 	cap_bottom: bool = true,
 	cap_top: bool = true
 ) -> void:
-	# Multi-ring 8-sided chamfered loft with smooth outward corner normals for watertight 2px outlines
+	## Continuous N-sided superellipse loft with true averaged smooth surface normals & 2-bone weights.
 	var ring_count: int = ring_centers.size()
-	assert(ring_count >= 2 and ring_sizes.size() == ring_count and ring_colors.size() == ring_count, "Lofted tube requires matching ring arrays (>= 2 rings)")
-	var b: float = clampf(bevel_ratio, 0.05, 0.42)
+	var n_segs: int = clampi(segs, 6, 16)
+	assert(ring_count >= 2 and ring_radii.size() == ring_count and ring_colors.size() == ring_count, "Smooth loft ring count mismatch")
 
 	var ring_pts: Array[PackedVector3Array] = []
 	var ring_nrms: Array[PackedVector3Array] = []
 	ring_pts.resize(ring_count)
 	ring_nrms.resize(ring_count)
 
+	var exp_p: float = 2.0 / clampf(superellipse_p, 1.5, 4.0)
+	var cos_lut: PackedFloat32Array = PackedFloat32Array()
+	var sin_lut: PackedFloat32Array = PackedFloat32Array()
+	cos_lut.resize(n_segs)
+	sin_lut.resize(n_segs)
+	for s: int in range(n_segs):
+		var ang: float = TAU * float(s) / float(n_segs)
+		var ca: float = cos(ang)
+		var sa: float = sin(ang)
+		cos_lut[s] = signf(ca) * pow(absf(ca), exp_p)
+		sin_lut[s] = signf(sa) * pow(absf(sa), exp_p)
+
 	for r: int in range(ring_count):
-		var oct: PackedVector2Array = _octagon_ring(ring_sizes[r].x * 0.5, ring_sizes[r].y * 0.5, b)
 		var pts: PackedVector3Array = PackedVector3Array()
-		var nrms: PackedVector3Array = PackedVector3Array()
-		pts.resize(8)
-		nrms.resize(8)
+		pts.resize(n_segs)
 		var c_pos: Vector3 = ring_centers[r]
-		var y_bias: float = 0.0
-		if r == 0 and cap_bottom:
-			y_bias = -0.32
-		elif r == ring_count - 1 and cap_top:
-			y_bias = 0.32
-		for i: int in range(8):
-			var p: Vector3 = c_pos + Vector3(oct[i].x, 0.0, oct[i].y)
-			pts[i] = p
-			var rad_xz: Vector3 = Vector3(oct[i].x, 0.0, oct[i].y).normalized()
-			nrms[i] = Vector3(rad_xz.x, y_bias, rad_xz.z).normalized()
+		var rx: float = maxf(0.001, ring_radii[r].x)
+		var rz: float = maxf(0.001, ring_radii[r].y)
+		for s: int in range(n_segs):
+			pts[s] = c_pos + Vector3(cos_lut[s] * rx, 0.0, sin_lut[s] * rz)
 		ring_pts[r] = pts
+
+	# Compute smooth analytical normals from ring tangents & longitudinal profile slopes!
+	for r: int in range(ring_count):
+		var nrms: PackedVector3Array = PackedVector3Array()
+		nrms.resize(n_segs)
+		var r_prev: int = maxi(0, r - 1)
+		var r_next: int = mini(ring_count - 1, r + 1)
+		var pts_cur: PackedVector3Array = ring_pts[r]
+		var pts_p: PackedVector3Array = ring_pts[r_prev]
+		var pts_n: PackedVector3Array = ring_pts[r_next]
+		for s: int in range(n_segs):
+			var s_prev: int = (s - 1 + n_segs) % n_segs
+			var s_next: int = (s + 1) % n_segs
+			var t_ring: Vector3 = pts_cur[s_next] - pts_cur[s_prev]
+			var t_long: Vector3 = pts_n[s] - pts_p[s]
+			var n_vec: Vector3 = t_long.cross(t_ring)
+			if n_vec.length_squared() < 1e-8:
+				n_vec = pts_cur[s] - ring_centers[r]
+			n_vec = n_vec.normalized()
+			# Ensure outward radial orientation
+			var rad: Vector3 = pts_cur[s] - ring_centers[r]
+			if n_vec.dot(rad) < 0.0:
+				n_vec = -n_vec
+			nrms[s] = n_vec
 		ring_nrms[r] = nrms
 
 	for r: int in range(ring_count - 1):
@@ -1480,93 +1330,70 @@ func _add_lofted_tube(
 		var t_pts: PackedVector3Array = ring_pts[r + 1]
 		var b_nrms: PackedVector3Array = ring_nrms[r]
 		var t_nrms: PackedVector3Array = ring_nrms[r + 1]
-		var bot_c: Color = ring_colors[r]
-		var top_c: Color = ring_colors[r + 1]
-		for i: int in range(8):
-			var next_i: int = (i + 1) % 8
-			_emit_skinned_quad(
-				bone_idx,
-				b_pts[next_i], t_pts[next_i], t_pts[i], b_pts[i],
-				bot_c, top_c, top_c, bot_c,
-				b_nrms[next_i], t_nrms[next_i], t_nrms[i], b_nrms[i]
+		var bc: Color = ring_colors[r]
+		var tc: Color = ring_colors[r + 1]
+		var b_bones: PackedInt32Array = PackedInt32Array([ring_bone_a[r], ring_bone_b[r], 0, 0])
+		var b_wts: PackedFloat32Array = PackedFloat32Array([ring_weight_a[r], 1.0 - ring_weight_a[r], 0.0, 0.0])
+		var t_bones: PackedInt32Array = PackedInt32Array([ring_bone_a[r + 1], ring_bone_b[r + 1], 0, 0])
+		var t_wts: PackedFloat32Array = PackedFloat32Array([ring_weight_a[r + 1], 1.0 - ring_weight_a[r + 1], 0.0, 0.0])
+
+		for s: int in range(n_segs):
+			var ns: int = (s + 1) % n_segs
+			_emit_blend_tri(
+				b_pts[ns], t_pts[ns], t_pts[s],
+				bc, tc, tc,
+				b_nrms[ns], t_nrms[ns], t_nrms[s],
+				b_bones, b_wts, t_bones, t_wts, t_bones, t_wts
+			)
+			_emit_blend_tri(
+				b_pts[ns], t_pts[s], b_pts[s],
+				bc, tc, bc,
+				b_nrms[ns], t_nrms[s], b_nrms[s],
+				b_bones, b_wts, t_bones, t_wts, b_bones, b_wts
 			)
 
 	if cap_bottom:
-		var bot_center: Vector3 = ring_centers[0]
-		var b_pts0: PackedVector3Array = ring_pts[0]
-		var b_nrms0: PackedVector3Array = ring_nrms[0]
-		var bot_col0: Color = ring_colors[0]
-		for i: int in range(8):
-			var next_i: int = (i + 1) % 8
-			_emit_skinned_tri(bone_idx, bot_center, b_pts0[next_i], b_pts0[i], bot_col0, bot_col0, bot_col0, Vector3.DOWN, b_nrms0[next_i], b_nrms0[i])
+		var bc0: Color = ring_colors[0]
+		var b0: PackedInt32Array = PackedInt32Array([ring_bone_a[0], ring_bone_b[0], 0, 0])
+		var w0: PackedFloat32Array = PackedFloat32Array([ring_weight_a[0], 1.0 - ring_weight_a[0], 0.0, 0.0])
+		var ctr: Vector3 = ring_centers[0]
+		var pts0: PackedVector3Array = ring_pts[0]
+		for s: int in range(n_segs):
+			var ns: int = (s + 1) % n_segs
+			_emit_blend_tri(ctr, pts0[ns], pts0[s], bc0, bc0, bc0, Vector3.DOWN, Vector3.DOWN, Vector3.DOWN, b0, w0, b0, w0, b0, w0)
 
 	if cap_top:
-		var top_idx: int = ring_count - 1
-		var top_center: Vector3 = ring_centers[top_idx]
-		var t_pts_n: PackedVector3Array = ring_pts[top_idx]
-		var t_nrms_n: PackedVector3Array = ring_nrms[top_idx]
-		var top_col_n: Color = ring_colors[top_idx]
-		for i: int in range(8):
-			var next_i: int = (i + 1) % 8
-			_emit_skinned_tri(bone_idx, top_center, t_pts_n[i], t_pts_n[next_i], top_col_n, top_col_n, top_col_n, Vector3.UP, t_nrms_n[i], t_nrms_n[next_i])
+		var ti: int = ring_count - 1
+		var tcn: Color = ring_colors[ti]
+		var bn: PackedInt32Array = PackedInt32Array([ring_bone_a[ti], ring_bone_b[ti], 0, 0])
+		var wn: PackedFloat32Array = PackedFloat32Array([ring_weight_a[ti], 1.0 - ring_weight_a[ti], 0.0, 0.0])
+		var ctr_t: Vector3 = ring_centers[ti]
+		var pts_t: PackedVector3Array = ring_pts[ti]
+		for s: int in range(n_segs):
+			var ns: int = (s + 1) % n_segs
+			_emit_blend_tri(ctr_t, pts_t[s], pts_t[ns], tcn, tcn, tcn, Vector3.UP, Vector3.UP, Vector3.UP, bn, wn, bn, wn, bn, wn)
 
 
-func _add_tapered_prism(
-	bone_idx: int,
-	center: Vector3,
-	bottom_size: Vector2,
-	top_size: Vector2,
-	height: float,
-	color: Color,
-	bottom_ao: float = 0.88,
-	bevel_ratio: float = 0.25
-) -> void:
-	var half_h: float = height * 0.5
-	var b: float = clampf(bevel_ratio, 0.05, 0.42)
-	var b_pts: PackedVector2Array = _octagon_ring(bottom_size.x * 0.5, bottom_size.y * 0.5, b)
-	var t_pts: PackedVector2Array = _octagon_ring(top_size.x * 0.5, top_size.y * 0.5, b)
-
-	var top_c: Color = color
-	var bot_c: Color = MeshBuilder.tint_ao(color, bottom_ao)
-	var top_center: Vector3 = center + Vector3(0.0, half_h, 0.0)
-	var bot_center: Vector3 = center + Vector3(0.0, -half_h, 0.0)
-
-	for i: int in range(8):
-		var next_i: int = (i + 1) % 8
-		var p_b0: Vector3 = center + Vector3(b_pts[i].x, -half_h, b_pts[i].y)
-		var p_b1: Vector3 = center + Vector3(b_pts[next_i].x, -half_h, b_pts[next_i].y)
-		var p_t0: Vector3 = center + Vector3(t_pts[i].x, half_h, t_pts[i].y)
-		var p_t1: Vector3 = center + Vector3(t_pts[next_i].x, half_h, t_pts[next_i].y)
-
-		var n_b0: Vector3 = (p_b0 - center).normalized()
-		var n_b1: Vector3 = (p_b1 - center).normalized()
-		var n_t0: Vector3 = (p_t0 - center).normalized()
-		var n_t1: Vector3 = (p_t1 - center).normalized()
-
-		_emit_skinned_quad(bone_idx, p_b1, p_t1, p_t0, p_b0, bot_c, top_c, top_c, bot_c, n_b1, n_t1, n_t0, n_b0)
-		_emit_skinned_tri(bone_idx, top_center, p_t0, p_t1, top_c, top_c, top_c, Vector3.UP, n_t0, n_t1)
-		_emit_skinned_tri(bone_idx, bot_center, p_b1, p_b0, bot_c, bot_c, bot_c, Vector3.DOWN, n_b1, n_b0)
-
-
-func _add_poly_dome(
-	bone_idx: int,
+func _add_smooth_ellipsoid(
+	bone_a: int,
+	bone_b: int,
+	weight_a: float,
 	center: Vector3,
 	radii: Vector3,
 	color: Color,
 	rings: int = 3,
-	segs: int = 8,
-	skip_emit: bool = false
+	segs: int = 10
 ) -> void:
-	if skip_emit:
-		return
 	var r_cnt: int = clampi(rings, 2, 6)
 	var s_cnt: int = clampi(segs, 6, 14)
+	var bones: PackedInt32Array = PackedInt32Array([bone_a, bone_b, 0, 0])
+	var wts: PackedFloat32Array = PackedFloat32Array([weight_a, 1.0 - weight_a, 0.0, 0.0])
 
 	for r: int in range(r_cnt):
 		var phi0: float = -PI * 0.5 + PI * float(r) / float(r_cnt)
 		var phi1: float = -PI * 0.5 + PI * float(r + 1) / float(r_cnt)
-		var c0: Color = MeshBuilder.tint_ao(color, lerpf(0.82, 1.0, float(r) / float(r_cnt)))
-		var c1: Color = MeshBuilder.tint_ao(color, lerpf(0.82, 1.0, float(r + 1) / float(r_cnt)))
+		var c0: Color = MeshBuilder.tint_ao(color, lerpf(0.84, 1.0, float(r) / float(r_cnt)))
+		var c1: Color = MeshBuilder.tint_ao(color, lerpf(0.84, 1.0, float(r + 1) / float(r_cnt)))
 
 		for s: int in range(s_cnt):
 			var th0: float = TAU * float(s) / float(s_cnt)
@@ -1583,113 +1410,87 @@ func _add_poly_dome(
 			var p11: Vector3 = center + n11 * radii
 
 			if r == 0:
-				_emit_skinned_tri(bone_idx, p00, p11, p10, c0, c1, c1, n00, n11, n10)
+				_emit_blend_tri(p00, p11, p10, c0, c1, c1, n00, n11, n10, bones, wts, bones, wts, bones, wts)
 			elif r == r_cnt - 1:
-				_emit_skinned_tri(bone_idx, p10, p00, p01, c1, c0, c0, n10, n00, n01)
+				_emit_blend_tri(p10, p00, p01, c1, c0, c0, n10, n00, n01, bones, wts, bones, wts, bones, wts)
 			else:
-				_emit_skinned_quad(bone_idx, p01, p11, p10, p00, c0, c1, c1, c0, n01, n11, n10, n00)
+				_emit_blend_tri(p01, p11, p10, c0, c1, c1, n01, n11, n10, bones, wts, bones, wts, bones, wts)
+				_emit_blend_tri(p01, p10, p00, c0, c1, c0, n01, n10, n00, bones, wts, bones, wts, bones, wts)
 
 
-func _add_skinned_box(
-	bone_idx: int,
-	center: Vector3,
-	size: Vector3,
+func _add_smooth_capsule(
+	bone_a: int,
+	bone_b: int,
+	weight_a: float,
+	p_start: Vector3,
+	p_end: Vector3,
+	radius: float,
 	color: Color,
-	rot_euler: Vector3 = Vector3.ZERO,
-	bottom_ao: float = 0.92
+	segs: int = 6
 ) -> void:
-	var h: Vector3 = size * 0.5
-	if h.x <= 0.0 or h.y <= 0.0 or h.z <= 0.0:
+	var axis: Vector3 = p_end - p_start
+	var length: float = axis.length()
+	if length < 0.0005 or radius <= 0.0005:
 		return
-	var basis: Basis = Basis.from_euler(rot_euler)
-	var xf: Transform3D = Transform3D(basis, center)
-	var locals: PackedVector3Array = [
-		Vector3(-h.x, -h.y, -h.z),
-		Vector3(h.x, -h.y, -h.z),
-		Vector3(h.x, h.y, -h.z),
-		Vector3(-h.x, h.y, -h.z),
-		Vector3(-h.x, -h.y, h.z),
-		Vector3(h.x, -h.y, h.z),
-		Vector3(h.x, h.y, h.z),
-		Vector3(-h.x, h.y, h.z),
-	]
-	var pts: PackedVector3Array = PackedVector3Array()
-	var nrms: PackedVector3Array = PackedVector3Array()
-	var cols: PackedColorArray = PackedColorArray()
-	pts.resize(8)
-	nrms.resize(8)
-	cols.resize(8)
-	var bot_c: Color = MeshBuilder.tint_ao(color, bottom_ao)
-	for i: int in range(8):
-		var lc: Vector3 = locals[i]
-		pts[i] = xf * lc
-		nrms[i] = (basis * Vector3(signf(lc.x), signf(lc.y), signf(lc.z)).normalized()).normalized()
-		cols[i] = color if lc.y > 0.0 else bot_c
+	var dir: Vector3 = axis / length
+	var ref_up: Vector3 = Vector3.RIGHT if absf(dir.y) > 0.9 else Vector3.UP
+	var tan_u: Vector3 = dir.cross(ref_up).normalized()
+	var tan_v: Vector3 = dir.cross(tan_u).normalized()
 
-	_emit_indexed_quad(bone_idx, pts, cols, nrms, 4, 7, 6, 5) # +Z
-	_emit_indexed_quad(bone_idx, pts, cols, nrms, 1, 2, 3, 0) # -Z
-	_emit_indexed_quad(bone_idx, pts, cols, nrms, 5, 6, 2, 1) # +X
-	_emit_indexed_quad(bone_idx, pts, cols, nrms, 0, 3, 7, 4) # -X
-	_emit_indexed_quad(bone_idx, pts, cols, nrms, 3, 2, 6, 7) # +Y
-	_emit_indexed_quad(bone_idx, pts, cols, nrms, 0, 4, 5, 1) # -Y
+	var n_segs: int = clampi(segs, 5, 10)
+	var bones: PackedInt32Array = PackedInt32Array([bone_a, bone_b, 0, 0])
+	var wts: PackedFloat32Array = PackedFloat32Array([weight_a, 1.0 - weight_a, 0.0, 0.0])
+	var c_low: Color = MeshBuilder.tint_ao(color, 0.90)
 
+	var ring_a: PackedVector3Array = PackedVector3Array()
+	var ring_b: PackedVector3Array = PackedVector3Array()
+	var ring_n: PackedVector3Array = PackedVector3Array()
+	ring_a.resize(n_segs)
+	ring_b.resize(n_segs)
+	ring_n.resize(n_segs)
+	for s: int in range(n_segs):
+		var ang: float = TAU * float(s) / float(n_segs)
+		var radial: Vector3 = (tan_u * cos(ang) + tan_v * sin(ang)).normalized()
+		ring_n[s] = radial
+		ring_a[s] = p_start + radial * radius
+		ring_b[s] = p_end + radial * radius
 
-func _emit_indexed_quad(
-	bone_idx: int,
-	pts: PackedVector3Array,
-	cols: PackedColorArray,
-	nrms: PackedVector3Array,
-	i0: int,
-	i1: int,
-	i2: int,
-	i3: int
-) -> void:
-	_emit_skinned_quad(bone_idx, pts[i0], pts[i1], pts[i2], pts[i3], cols[i0], cols[i1], cols[i2], cols[i3], nrms[i0], nrms[i1], nrms[i2], nrms[i3])
+	var cap_a: Vector3 = p_start - dir * (radius * 0.65)
+	var cap_b: Vector3 = p_end + dir * (radius * 0.65)
+	for s: int in range(n_segs):
+		var ns: int = (s + 1) % n_segs
+		_emit_blend_tri(ring_a[s], ring_b[s], ring_b[ns], c_low, color, color, ring_n[s], ring_n[s], ring_n[ns], bones, wts, bones, wts, bones, wts)
+		_emit_blend_tri(ring_a[s], ring_b[ns], ring_a[ns], c_low, color, c_low, ring_n[s], ring_n[ns], ring_n[ns], bones, wts, bones, wts, bones, wts)
+		_emit_blend_tri(cap_a, ring_a[s], ring_a[ns], c_low, c_low, c_low, -dir, ring_n[s], ring_n[ns], bones, wts, bones, wts, bones, wts)
+		_emit_blend_tri(cap_b, ring_b[ns], ring_b[s], color, color, color, dir, ring_n[ns], ring_n[s], bones, wts, bones, wts, bones, wts)
 
 
-func _emit_skinned_quad(
-	bone_idx: int,
+func _emit_blend_tri(
 	p0: Vector3,
 	p1: Vector3,
 	p2: Vector3,
-	p3: Vector3,
 	c0: Color,
 	c1: Color,
 	c2: Color,
-	c3: Color,
 	n0: Vector3,
 	n1: Vector3,
 	n2: Vector3,
-	n3: Vector3
-) -> void:
-	_emit_skinned_tri(bone_idx, p0, p1, p2, c0, c1, c2, n0, n1, n2)
-	_emit_skinned_tri(bone_idx, p0, p2, p3, c0, c2, c3, n0, n2, n3)
-
-
-func _emit_skinned_tri(
-	bone_idx: int,
-	p0: Vector3,
-	p1: Vector3,
-	p2: Vector3,
-	c0: Color,
-	c1: Color,
-	c2: Color,
-	n0: Vector3,
-	n1: Vector3,
-	n2: Vector3
+	b0: PackedInt32Array,
+	w0: PackedFloat32Array,
+	b1: PackedInt32Array,
+	w1: PackedFloat32Array,
+	b2: PackedInt32Array,
+	w2: PackedFloat32Array
 ) -> void:
 	if _triangle_count >= MAX_TRIANGLES:
 		return
 	var e1: Vector3 = p1 - p0
 	var e2: Vector3 = p2 - p0
-	if e2.cross(e1).length_squared() <= 1e-10:
+	if e2.cross(e1).length_squared() <= 1e-11:
 		return
-	var bones: PackedInt32Array = PackedInt32Array([bone_idx, 0, 0, 0])
-	var weights: PackedFloat32Array = PackedFloat32Array([1.0, 0.0, 0.0, 0.0])
-
-	_emit_skinned_vert(p0, n0, c0, bones, weights)
-	_emit_skinned_vert(p1, n1, c1, bones, weights)
-	_emit_skinned_vert(p2, n2, c2, bones, weights)
+	_emit_skinned_vert(p0, n0, c0, b0, w0)
+	_emit_skinned_vert(p1, n1, c1, b1, w1)
+	_emit_skinned_vert(p2, n2, c2, b2, w2)
 	_triangle_count += 1
 
 
@@ -1702,34 +1503,19 @@ func _emit_skinned_vert(
 ) -> void:
 	var n: Vector3 = smooth_normal.normalized() if smooth_normal.length_squared() > 1e-6 else Vector3.UP
 	_st.set_normal(n)
-	_st.set_uv(Vector2(1.0 if _suppress_outline else 0.0, 0.0))
+	_st.set_uv(Vector2.ZERO)
 	_st.set_color(color)
 	_st.set_bones(bones)
 	_st.set_weights(weights)
 	_st.add_vertex(pos)
 
 
-static func _stylize_skin_for_toon(raw_skin: Color) -> Color:
+static func _stylize_skin_for_cel(raw_skin: Color) -> Color:
 	var luma: float = raw_skin.get_luminance()
 	if luma < 0.24:
 		var lift_t: float = clampf((0.24 - luma) / 0.14, 0.0, 1.0) * 0.42
 		return raw_skin.lerp(Color("#8c5c42"), lift_t)
 	return raw_skin
-
-
-static func _octagon_ring(hx: float, hz: float, bevel: float) -> PackedVector2Array:
-	var bx: float = hx * (1.0 - bevel)
-	var bz: float = hz * (1.0 - bevel)
-	return PackedVector2Array([
-		Vector2(hx, -bz),
-		Vector2(hx, bz),
-		Vector2(bx, hz),
-		Vector2(-bx, hz),
-		Vector2(-hx, bz),
-		Vector2(-hx, -bz),
-		Vector2(-bx, -hz),
-		Vector2(bx, -hz),
-	])
 
 
 static func _pick_hair_color(player: PlayerData) -> Color:

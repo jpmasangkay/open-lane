@@ -39,7 +39,6 @@ const CROSSOVER_FIRST_HALF_FRAC: float = 0.4667 # 0.42s / 0.90s
 var _ball_mesh_instance: MeshInstance3D = null
 var _shadow_instance: MeshInstance3D = null
 var _ball_mat: ShaderMaterial = null
-var _outline_mat: ShaderMaterial = null
 var _shadow_mat: ShaderMaterial = null
 var _triangle_count: int = 0
 var _spin_angle: float = 0.0
@@ -482,22 +481,32 @@ func update_for_player(
 			var wr_l: Node3D = rig.get_joint_by_index(CharacterMeshBuilder.BONE_WRIST_L)
 			var hand_r_w: Vector3 = wr_r.global_position if rig.is_inside_tree() else (rig_xf * m.joint_rest_globals[CharacterMeshBuilder.BONE_WRIST_R])
 			var hand_l_w: Vector3 = wr_l.global_position if rig.is_inside_tree() else (rig_xf * m.joint_rest_globals[CharacterMeshBuilder.BONE_WRIST_L])
-			var dunk_flush_t: float = clampf(apex_time_sec + 0.06, 0.42, dur * 0.76)
+			var dunk_flush_t: float = clampf(apex_time_sec + 0.02, 0.40, dur * 0.72)
 			if use_mocap_wrist_anchor and clip_time_sec > dunk_flush_t:
-				# Ball flushed downward through rim under gravity after slam apex!
+				# Ball slammed decisively through the rim under gravity -> hits hardwood & bounces cleanly away
 				var air_d: float = clip_time_sec - dunk_flush_t
-				var rel_d: Vector3 = (
-					rig_xf * _cached_release_local
-					if _has_cached_release
-					else hand_r_w.lerp(hand_l_w, 0.45) + rig_rot * Vector3(0.0, 0.02, -0.10)
-				)
-				ball_world = rel_d + (rig_rot * Vector3(0.0, -1.8, -0.55)) * air_d + Vector3(0.0, -0.5 * GRAVITY_MPS2 * air_d * air_d, 0.0)
+				var fallback_rim_w: Vector3 = rig_xf * Vector3(0.05 * m.h_scale, m.hip_y + 1.48 * m.h_scale, -0.34 * m.h_scale)
+				var rel_d: Vector3 = (rig_xf * _cached_release_local) if _has_cached_release else fallback_rim_w
+				var v_flush_y: float = -6.2
+				var drop_h: float = maxf(0.10, rel_d.y - BALL_RADIUS_M)
+				var disc: float = v_flush_y * v_flush_y + 2.0 * GRAVITY_MPS2 * drop_h
+				var t_hit: float = maxf(0.05, (v_flush_y + sqrt(disc)) / GRAVITY_MPS2)
+				var fwd_v: Vector3 = rig_rot * Vector3(0.08, 0.0, -0.82)
+				if air_d <= t_hit:
+					ball_world = rel_d + fwd_v * air_d + Vector3(0.0, v_flush_y * air_d - 0.5 * GRAVITY_MPS2 * air_d * air_d, 0.0)
+				else:
+					var b_t: float = air_d - t_hit
+					var v_imp: float = absf(v_flush_y) + GRAVITY_MPS2 * t_hit
+					var v_reb: float = minf(v_imp * 0.52, 4.4)
+					var bounce_y: float = BALL_RADIUS_M + v_reb * b_t - 0.5 * GRAVITY_MPS2 * b_t * b_t
+					ball_world = Vector3(rel_d.x, 0.0, rel_d.z) + fwd_v * air_d
+					ball_world.y = maxf(BALL_RADIUS_M, bounce_y)
 				ball_world.y = maxf(BALL_RADIUS_M, ball_world.y)
-				_spin_angle = fmod(_spin_angle + 0.35, TAU)
+				_spin_angle = fmod(_spin_angle + 0.42, TAU)
 			elif use_mocap_wrist_anchor:
 				# Two-hand dunk grip centered between both mocap palms
 				ball_world = hand_r_w.lerp(hand_l_w, 0.45) + rig_rot * Vector3(0.0, BALL_RADIUS_M * 0.55, -0.07)
-				if clip_time_sec >= dunk_flush_t - 0.20:
+				if clip_time_sec >= dunk_flush_t - 0.18:
 					_cached_release_local = rig_xf.affine_inverse() * ball_world
 					_has_cached_release = true
 				snap_right = true
@@ -847,25 +856,19 @@ func _ensure_initialized() -> void:
 	_initialized = true
 
 	var toon_shader: Shader = ResourceLoader.load("res://shaders/toon_flat.gdshader") as Shader
-	var outline_shader: Shader = ResourceLoader.load("res://shaders/outline_hull.gdshader") as Shader
 	var shadow_shader: Shader = ResourceLoader.load("res://shaders/contact_shadow.gdshader") as Shader
-	assert(toon_shader != null and outline_shader != null and shadow_shader != null, "BallRig failed to load shaders")
-
-	_outline_mat = ShaderMaterial.new()
-	_outline_mat.shader = outline_shader
-	_outline_mat.set_shader_parameter("outline_color", Color(0.045, 0.045, 0.06, 1.0))
-	_outline_mat.set_shader_parameter("outline_width_px", 2.0)
-	_outline_mat.set_shader_parameter("viewport_resolution", Vector2(960.0, 540.0))
-	_outline_mat.set_shader_parameter("max_world_extrusion", 0.016)
-	_outline_mat.set_shader_parameter("use_vertex_normal", 1.0)
+	assert(toon_shader != null and shadow_shader != null, "BallRig failed to load shaders")
 
 	_ball_mat = ShaderMaterial.new()
 	_ball_mat.shader = toon_shader
-	_ball_mat.set_shader_parameter("derive_flat_normals", 1.0)
+	_ball_mat.set_shader_parameter("derive_flat_normals", 0.0)
+	_ball_mat.set_shader_parameter("cel_softness", 0.08)
+	_ball_mat.set_shader_parameter("rim_strength", 0.22)
+	_ball_mat.set_shader_parameter("rim_color", Color(1.0, 0.90, 0.72, 1.0))
+	_ball_mat.set_shader_parameter("rim_power", 2.6)
 	_ball_mat.set_shader_parameter("diffuse_gain", 0.44)
 	_ball_mat.set_shader_parameter("max_diffuse_factor", 0.92)
 	_ball_mat.set_shader_parameter("ambient_lift", 0.16)
-	_ball_mat.next_pass = _outline_mat
 
 	_shadow_mat = ShaderMaterial.new()
 	_shadow_mat.shader = shadow_shader
@@ -891,8 +894,8 @@ func _build_basketball_mesh() -> ArrayMesh:
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	_triangle_count = 0
 
-	var rings: int = 8
-	var segs: int = 12
+	var rings: int = 10
+	var segs: int = 16
 	var r_m: float = BALL_RADIUS_M
 
 	for r: int in range(rings):
@@ -922,9 +925,9 @@ func _build_basketball_mesh() -> ArrayMesh:
 				_emit_tri(st, p01, p11, p10, n01, n11, n10, face_c)
 				_emit_tri(st, p01, p10, p00, n01, n10, n00, face_c)
 
-	# Crisp thin equatorial & meridian seam bands slightly proud of surface so black ribs pop cleanly
-	var band_r: float = r_m * 1.018
-	var band_w: float = 0.011
+	# Sleek fine equatorial & meridian seam channels for native HD readability
+	var band_r: float = r_m * 1.008
+	var band_w: float = 0.0048
 	for s: int in range(segs):
 		var a0: float = TAU * float(s) / float(segs)
 		var a1: float = TAU * float((s + 1) % segs) / float(segs)

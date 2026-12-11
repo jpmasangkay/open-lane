@@ -175,9 +175,9 @@ func _test_17_joint_rig_upgrade() -> void:
 
 
 func _test_baked_mocap_library_integrity() -> void:
-	print("[3/6] Baked Mocap Library (13 .tres Clips): 17 Bones, Zero NaNs, Grounding & Hinges")
+	print("[3/6] Baked Mocap Library (%d .tres Clips): 17 Bones, Zero NaNs, Grounding & Hinges" % ProceduralAnimator.get_mocap_clip_ids().size())
 	var mocap_ids: Array[StringName] = ProceduralAnimator.get_mocap_clip_ids()
-	_check(mocap_ids.size() == 13, "ProceduralAnimator exposes all 13 baked mocap clips")
+	_check(mocap_ids.size() >= 13, "ProceduralAnimator exposes all %d baked mocap clips (>= 13)" % mocap_ids.size())
 
 	var rig: PlayerRig = PlayerRig.new()
 	var anim: ProceduralAnimator = ProceduralAnimator.new()

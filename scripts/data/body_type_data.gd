@@ -3,7 +3,7 @@ extends Resource
 ## Procedural 17-joint character rig proportions & 10-swatch skin palette.
 
 const BASE_PLAYER_HEIGHT_M: float = 1.90
-const DEFAULT_HEAD_SCALE: float = 1.16
+const DEFAULT_HEAD_SCALE: float = 1.0
 const WINGSPAN_ARM_SCALE_PER_IN: float = 0.018
 const JOINT_COUNT: int = 17
 

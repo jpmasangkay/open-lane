@@ -374,26 +374,19 @@ func _test_crowd_reactions_and_batching() -> void:
 
 
 func _test_posterize_and_intro_fade() -> void:
-	print("[7/7] Posterize Pass Toggle & <=1.5s Broadcast Intro Fade-Up")
+	print("[7/7] Style A Clean Native Display (Zero Posterize) & <=1.5s Broadcast Intro Fade-Up")
 	var packed: PackedScene = ResourceLoader.load("res://scenes/main.tscn") as PackedScene
 	var shell: MainShell = packed.instantiate() as MainShell
 	root.add_child(shell)
 
 	var display: TextureRect = shell.get_node("%WorldDisplay") as TextureRect
-	var pmat: ShaderMaterial = display.material as ShaderMaterial
-	_check(pmat != null and pmat.shader != null, "WorldDisplay mounts posterize_display.gdshader ShaderMaterial")
-	_check(not shell.is_posterize_enabled(), "Posterize pass defaults OFF")
+	_check(display != null and display.material == null, "Style A WorldDisplay removes obsolete posterize ShaderMaterial")
+	_check(not shell.is_posterize_enabled(), "Posterize pass remains permanently OFF in Style A")
 
 	shell.set_posterize_enabled(true)
-	_check(
-		shell.is_posterize_enabled() and bool(pmat.get_shader_parameter("enabled")),
-		"Posterize pass toggles ON cleanly"
-	)
+	_check(not shell.is_posterize_enabled(), "Style A ignores legacy posterize toggle cleanly")
 	shell.set_posterize_enabled(false)
-	_check(
-		not shell.is_posterize_enabled() and not bool(pmat.get_shader_parameter("enabled")),
-		"Posterize pass toggles OFF cleanly"
-	)
+	_check(not shell.is_posterize_enabled(), "Posterize pass remains OFF cleanly")
 
 	var fade_rect: ColorRect = shell.get_node("%IntroFadeRect") as ColorRect
 	_check(not fade_rect.visible and not shell.is_intro_fade_active(), "Zero dark overlay at rest")

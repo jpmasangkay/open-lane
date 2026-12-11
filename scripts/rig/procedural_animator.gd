@@ -24,18 +24,40 @@ const MOCAP_DIR_RES: String = "res://resources/animations/mocap"
 
 const MOCAP_CLIP_IDS: Array[StringName] = [
 	&"idle",
+	&"jog",
+	&"sprint",
 	&"dribble_r",
 	&"dribble_l",
 	&"crossover",
-	&"pass",
+	&"step_back",
 	&"jump_shot",
 	&"jump_shot_3pt",
 	&"layup",
 	&"dunk",
 	&"block",
+	&"steal",
+	&"pass",
 	&"celebrate",
+	&"dejected",
+	&"cutscene_gesture",
+	&"gesture_nod",
+	&"gesture_shrug",
+	&"gesture_point",
 	&"def_slide_l",
 	&"def_slide_r",
+	&"builder_idle",
+	&"react_hair_nod",
+	&"react_dribble_pop",
+	&"react_kick_check",
+]
+
+const LEG_BONE_INDICES: PackedInt32Array = [
+	CharacterMeshBuilder.BONE_HIP_L,
+	CharacterMeshBuilder.BONE_KNEE_L,
+	CharacterMeshBuilder.BONE_ANKLE_L,
+	CharacterMeshBuilder.BONE_HIP_R,
+	CharacterMeshBuilder.BONE_KNEE_R,
+	CharacterMeshBuilder.BONE_ANKLE_R,
 ]
 
 const LOCO_IDLE_THRESHOLD_MPS: float = 0.18
@@ -1080,11 +1102,9 @@ func _evaluate_and_apply(dt: float, run_dynamics: bool) -> void:
 		for i: int in range(PlayerRig.JOINT_COUNT):
 			_curr_rotations[i] = Quaternion.from_euler(_curr_eulers[i] * DEG_TO_RAD).normalized()
 	else:
-		# Keep Euler mirror & body springs synced cleanly for instant procedural cross-fades
-		# (Preserve _spring_gaze across frames so head gaze stabilization converges smoothly!)
-		for i: int in range(PlayerRig.JOINT_COUNT):
-			_curr_eulers[i] = _curr_rotations[i].get_euler() * RAD_TO_DEG
-		_reset_springs_to_current(final_hips_off, not run_dynamics)
+		# All clips in Phase 2E are mocap-backed; avoid 17x per-frame Euler decompositions in hot loop.
+		if not run_dynamics:
+			_spring_gaze.reset_vec3(Vector3.ZERO)
 
 	# 4) Soft Head Gaze Stabilization (Quaternion-space, works on BOTH mocap and procedural!)
 	if _gaze_enabled and run_dynamics and dt > 0.00001:
@@ -1284,15 +1304,7 @@ func _apply_foot_floor_grounding(
 			_rig.solve_leg_ik_2bone(false, tgt_r, eff_pr, level_strength)
 
 		# Sync solved leg rotations back into _curr_rotations & verify final hardwood floor clearance
-		var leg_bones: PackedInt32Array = PackedInt32Array([
-			CharacterMeshBuilder.BONE_HIP_L,
-			CharacterMeshBuilder.BONE_KNEE_L,
-			CharacterMeshBuilder.BONE_ANKLE_L,
-			CharacterMeshBuilder.BONE_HIP_R,
-			CharacterMeshBuilder.BONE_KNEE_R,
-			CharacterMeshBuilder.BONE_ANKLE_R,
-		])
-		for lb: int in leg_bones:
+		for lb: int in LEG_BONE_INDICES:
 			_curr_rotations[lb] = _rig.get_joint_by_index(lb).quaternion
 
 		var xf_h2: Transform3D = Transform3D(Basis(hips_node.quaternion), hips_node.position)

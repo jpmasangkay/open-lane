@@ -27,7 +27,7 @@ open-lane/
 │   ├── narrative/                    # KeyGameData (KG_01..16), StoryNodeData, ChoiceData, cutscenes
 │   └── config/                       # TeammateGradeConfig & tuning Resources
 ├── scenes/
-│   ├── main.tscn                     # Dual-resolution boot shell (960x540 SubViewport + native CanvasLayer)
+│   ├── main.tscn                     # Native-resolution 3D SubViewport + native UI CanvasLayer boot shell
 │   ├── venues/                       # Runnable venue test & runtime assembly scenes (Phase 1+)
 │   ├── characters/                   # Procedural rig preview & MyPLAYER Builder scenes (Phase 2+)
 │   ├── gameplay/                     # 3v3 half-court match scene (Phase 3+)
@@ -49,7 +49,7 @@ open-lane/
 │   ├── career/                       # Calendar, draft stock, Coach Trust, choice evaluator, ending resolver
 │   ├── audio/                        # Procedural AudioStreamWAV synthesizer (blips, SFX, crowd, synth intros)
 │   └── ui/                           # Native-res HUD, PerfDebugHud, MyPLAYER UI, phone feed, dialogue box
-├── shaders/                          # Custom GL Compatibility shaders (3-step toon, 2px outline, 32-step posterize)
+├── shaders/                          # Custom GL Compatibility shaders (Style A cel + rim light, sky, contact shadow)
 └── tests/                            # Headless Godot CLI verification scripts (one per phase gate)
     └── test_phase0_bootstrap.gd
 ```
@@ -82,39 +82,35 @@ To avoid god-object managers and circular references, autoloads are strictly cap
 
 ---
 
-## 3. Dual-Resolution Rendering Pipeline
+## 3. Style A Native-Resolution Rendering Pipeline
 
-The 3D world renders to an offscreen `960x540` `SubViewport` with nearest-neighbor scaling for crisp low-poly readability on mid-range Android GPUs, while all menus, HUD gauges, shot meters, dialogue boxes, and phone feeds render on a separate native-resolution `CanvasLayer`.
+The 3D world renders at crisp native window/viewport resolution (`1.0` scale on desktop, `0.85–1.0` configurable on mobile—zero `960x540` pixel crunch and no posterize pass), while all menus, HUD gauges, shot meters, dialogue boxes, and phone feeds render on a separate crisp native-resolution `CanvasLayer`.
 
 ```text
 +-------------------------------------------------------------------------------+
 | Main (Node — scripts/core/main_shell.gd)                                      |
 |                                                                               |
-|  [A] 3D WORLD PIPELINE (Locked 960 x 540, GL Compatibility, NO MSAA/TAA)      |
+|  [A] 3D WORLD PIPELINE (Native Resolution, GL Compatibility, NO Bloom)        |
 |  +-------------------------------------------------------------------------+  |
-|  | WorldSubViewport (SubViewport, size = 960x540, own_world_3d = true)     |  |
-|  |   ├── WorldEnvironment (NO bloom/glow; flat ambient from VenuePalette)  |  |
-|  |   ├── DirectionalLight3D [Key]  (energy = 1.6, hard shadows)            |  |
+|  | WorldSubViewport (SubViewport, dynamic native size * render_scale)      |  |
+|  |   ├── WorldEnvironment (NO bloom/glow; balanced ambient from Palette)   |  |
+|  |   ├── DirectionalLight3D [Key]  (energy = 1.6, crisp shadows)           |  |
 |  |   ├── DirectionalLight3D [Fill] (energy = 0.5, no shadows)              |  |
 |  |   ├── Fixture Lights <= 4       (subtle flicker ONLY on DRIVEWAY/PARK)  |  |
 |  |   ├── VenueRoot                 (merged static ArrayMesh zones + props) |  |
 |  |   ├── CrowdMultiMesh            (MultiMeshInstance3D, >=8 bodies x 12)  |  |
-|  |   ├── PlayerRigs (6x)           (17-joint Node3D rigs + 5x7 glyph mesh) |  |
+|  |   ├── PlayerRigs (6x)           (smooth-skinned 17-joint 1.0x rigs)     |  |
 |  |   └── BroadcastCamera           (FOV 55 default, ~9m follow, pull-in)   |  |
 |  |                                                                         |  |
-|  |   Surface Materials:                                                    |  |
-|  |     Pass 1: Flat-shaded low-poly custom 3-step toon shader (court max)  |  |
-|  |     Pass 2: Next-pass 2px near-black inverted-hull outline shader       |  |
+|  |   Surface Materials (Single-Pass, ZERO Inverted-Hull Outline):          |  |
+|  |     Style A Cel + Warm Court Fresnel Rim-Light (0.18-0.28)              |  |
+|  |     Smooth vertex normals on characters; subtle hardwood sheen indoors  |  |
 |  +-----------------------------------+-------------------------------------+  |
-|                                      | ViewportTexture (960x540)              |
+|                                      | Native ViewportTexture                 |
 |                                      v                                        |
-|  [B] PIXEL-SHARP COMPOSITOR (CanvasLayer, layer = 0)                          |
+|  [B] FULL-FRAME COMPOSITOR (CanvasLayer, layer = 0)                           |
 |  +-------------------------------------------------------------------------+  |
-|  | LetterboxBg (ColorRect — dark neutral matte behind non-16:9 margins)    |  |
-|  | WorldDisplay (TextureRect, TEXTURE_FILTER_NEAREST)                      |  |
-|  |   • Integer-ish aspect-locked scaling (exact 2x @ 1080p, 3x @ 1620p)    |  |
-|  |   • Optional 32-step/channel posterize ShaderMaterial (preserves team   |  |
-|  |     accent colors; disabled or subtle toggle, zero bloom)               |  |
+|  | WorldDisplay (TextureRect, TEXTURE_FILTER_LINEAR, full native rect)     |  |
 |  +-----------------------------------+-------------------------------------+  |
 |                                      | Composited underneath                  |
 |                                      v                                        |
@@ -132,7 +128,7 @@ The 3D world renders to an offscreen `960x540` `SubViewport` with nearest-neighb
 ### Scale & Visual Invariants
 
 - **Court Dimensions:** Half-court `15.0m x 14.0m`, rim height `3.05m`, 3-point arc radius `6.75m`.
-- **Character Proportions:** Base player height `1.90m` (varying `1.75m–2.18m`), `1.16x` athletic stylized head scale, wingspan delta `-6..+6 in` visibly scaling arm joint lengths.
+- **Character Proportions:** Base player height `1.90m` (varying `1.75m–2.18m`), `1.0x` realistic athletic head scale, continuous smooth-skinned 2-bone weighted mesh (`<= 3` draw calls/player), wingspan delta `-6..+6 in` visibly scaling arm joint lengths.
 - **Lighting Hierarchy:** Court playing surface is always the brightest element. Strictly `<= 6` lights per surface (`1` directional key @ `1.6` + `1` fill @ `0.5` + `<= 4` venue fixture lights). No full-screen dark overlays except broadcast intro fade-up (`<= 1.5s`).
 - **Palette Slot `[4]` Override:** Team `accent_color` dynamically overrides `VenuePaletteData` slot `[4]` on jerseys, court baselines/paint accents, hanging banners, and HUD accents.
 
@@ -149,7 +145,7 @@ The 3D world renders to an offscreen `960x540` `SubViewport` with nearest-neighb
 | Draw Calls | `150` | `128` | `RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME` + zone mesh merging + `MultiMeshInstance3D` |
 | Active Lights / Surface | `6` | `6` | `VenuePaletteData.validate()` + venue builder assertion (`key + fill + fixtures <= 6`) |
 | Fixture Lights / Venue | `4` | `4` | `VenuePaletteData.validate()` hard cap |
-| 3D Render Resolution | `960 x 540` | Exact | `MainShell` locks `WorldSubViewport.size = Vector2i(960, 540)` on boot & resize |
+| 3D Render Resolution | Native (`1.0x` desktop, `0.85–1.0x` mobile) | Dynamic | `MainShell` dynamically resizes `WorldSubViewport` to native window size * `render_scale` |
 | Crowd Draw Calls | `<= 12` | `<= 12` | `MultiMeshInstance3D` batching (`>= 8` procedural body variants x `12` palette swatches) |
 
 ### Automated Budget Verification Per Phase
@@ -168,7 +164,7 @@ All 5 canonical schemas from `docs/open_lane_narrative_bible.pdf` Section 14 are
 3. `KeyGameData` (`scripts/data/key_game_data.gd`) — 13 canonical fields (`key_game_id`, `act_index`, `title`, `opponent_team_id`, `rival_npc_id`, `rule_twist_id`, `win_condition`, `pre_node_id`, `mid_node_id`, `post_node_id`, `choice_ids`, `loss_branch_node_id`, `reward_perk_id`).
 4. `StoryNodeData` (`scripts/data/story_node_data.gd`) — 8 canonical fields (`node_id`, `cutscene_shot_id`, `speaker_id`, `line_text`, `gesture_anim`, `next_node_id`, `choice_ids`, `post_feed_id`) with strict `<= 18`-word enforcement and `{ROLE_NOUN}` / `{SIGNATURE_TAG}` / `[LAST_NAME]` token expansion.
 5. `ChoiceData` (`scripts/data/choice_data.gd`) — 10 canonical fields (`choice_id`, `label_text`, `draft_stock_delta`, `chemistry_delta`, `sponsor_rep_delta`, `coach_trust_delta`, `npc_rel_deltas`, `set_flags`, `target_node_id`, `triggered_post_id`) with strict `<= 8`-word phone-safe button enforcement.
-6. `BodyTypeData` (`scripts/data/body_type_data.gd`) — 17-joint rig proportion template (`SLIM`, `AVG`, `HEAVY`), `1.16x` athletic head scale, wingspan arm-scaling helper, and 10-swatch skin palette (`S1`–`S10`).
+6. `BodyTypeData` (`scripts/data/body_type_data.gd`) — 17-joint rig proportion template (`SLIM`, `AVG`, `HEAVY`), `1.0x` realistic athletic head scale, wingspan arm-scaling helper, and 10-swatch skin palette (`S1`–`S10`).
 7. `VenuePaletteData` (`scripts/data/venue_palette_data.gd`) — Exact 6-slot color arrays for `DRIVEWAY`, `PARK`, `SCHOOL_GYM`, `COLLEGE_ARENA`, and `PRO_ARENA`, team slot-`[4]` override helper, and light/flicker invariants.
 8. `TeammateGradeConfig` (`scripts/data/teammate_grade_config.gd`) — Configurable weighted grade formula, minute normalization, `A+`–`F` bands, Skill Point table (`3` down to `0`), and Coach Trust role tier bands.
 

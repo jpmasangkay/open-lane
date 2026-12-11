@@ -247,7 +247,7 @@ func _test_body_type_data() -> void:
 	_check(heavy.validate().is_empty(), "HEAVY preset validates cleanly")
 	_check(BodyTypeData.JOINT_NAMES.size() == 17, "canonical rig has 17 named joints")
 	_check(BodyTypeData.SKIN_SWATCHES.size() == 10, "skin palette has 10 swatches (S1..S10)")
-	_check(is_equal_approx(avg.head_scale, 1.16), "default athletic head_scale is 1.16")
+	_check(is_equal_approx(avg.head_scale, 1.0), "default realistic athletic head_scale is 1.0")
 	_check(
 		avg.compute_arm_length_scale(-6) < avg.compute_arm_length_scale(0)
 		and avg.compute_arm_length_scale(0) < avg.compute_arm_length_scale(6),
@@ -337,12 +337,19 @@ func _test_main_scene_boot_shell() -> void:
 	root.add_child(main_node)
 
 	var sub_vp: SubViewport = main_node.get_world_viewport()
-	_check(sub_vp != null and sub_vp.size == Vector2i(960, 540), "WorldSubViewport locked to 960x540")
+	var expected_vp: Vector2i = MainShell.compute_native_viewport_size(
+		main_node.get_viewport().get_visible_rect().size,
+		main_node.get_render_scale()
+	)
+	_check(
+		sub_vp != null and sub_vp.size == expected_vp and sub_vp.size != Vector2i(960, 540),
+		"WorldSubViewport matches native viewport resolution (%s)" % str(sub_vp.size if sub_vp != null else Vector2i.ZERO)
+	)
 
 	var world_display: TextureRect = main_node.get_node_or_null("%WorldDisplay") as TextureRect
 	_check(
-		world_display != null and world_display.texture_filter == CanvasItem.TEXTURE_FILTER_NEAREST,
-		"WorldDisplay uses TEXTURE_FILTER_NEAREST"
+		world_display != null and world_display.texture_filter == CanvasItem.TEXTURE_FILTER_LINEAR,
+		"WorldDisplay uses TEXTURE_FILTER_LINEAR for crisp native-res presentation"
 	)
 	_check(
 		world_display != null and sub_vp != null and world_display.texture == sub_vp.get_texture(),
@@ -378,12 +385,12 @@ func _test_main_scene_boot_shell() -> void:
 		_check(perf_hud.is_expanded(), "PerfDebugHud toggles ON cleanly")
 		_check(perf_hud.is_within_budget(), "Boot shell draw calls & triangles within budget")
 
-	# Verify integer-ish scaling helper math
+	# Verify native full-viewport display rect & render-scale helper math
 	var rect_1080p: Rect2 = MainShell.compute_display_rect(Vector2(1920.0, 1080.0))
 	var rect_20_9: Rect2 = MainShell.compute_display_rect(Vector2(2400.0, 1080.0))
 	var rect_720p: Rect2 = MainShell.compute_display_rect(Vector2(1280.0, 720.0))
-	_check(rect_1080p == Rect2(Vector2(0.0, 0.0), Vector2(1920.0, 1080.0)), "1080p uses exact 2x integer rect")
-	_check(rect_20_9 == Rect2(Vector2(240.0, 0.0), Vector2(1920.0, 1080.0)), "2400x1080 phone centers 2x rect")
+	_check(rect_1080p == Rect2(Vector2(0.0, 0.0), Vector2(1920.0, 1080.0)), "1080p fills native display rect")
+	_check(rect_20_9 == Rect2(Vector2(0.0, 0.0), Vector2(2400.0, 1080.0)), "2400x1080 ultrawide fills native display rect")
 	_check(rect_720p == Rect2(Vector2(0.0, 0.0), Vector2(1280.0, 720.0)), "1280x720 fills cleanly at 16:9")
 
 	root.remove_child(main_node)

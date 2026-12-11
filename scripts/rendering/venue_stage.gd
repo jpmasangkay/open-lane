@@ -38,7 +38,6 @@ var _horizon_mesh_instance: MeshInstance3D = null
 var _court_mat: ShaderMaterial = null
 var _framing_mat: ShaderMaterial = null
 var _hero_mat: ShaderMaterial = null
-var _outline_mat: ShaderMaterial = null
 var _accent_mat: ShaderMaterial = null
 var _net_mat: ShaderMaterial = null
 var _signage_mat: ShaderMaterial = null
@@ -279,38 +278,34 @@ func _ensure_initialized() -> void:
 	_initialized = true
 
 	var toon_shader: Shader = ResourceLoader.load("res://shaders/toon_flat.gdshader") as Shader
-	var outline_shader: Shader = ResourceLoader.load("res://shaders/outline_hull.gdshader") as Shader
 	var sky_shader: Shader = ResourceLoader.load("res://shaders/sky_backdrop.gdshader") as Shader
 	assert(toon_shader != null, "VenueStage failed to load res://shaders/toon_flat.gdshader")
-	assert(outline_shader != null, "VenueStage failed to load res://shaders/outline_hull.gdshader")
 	assert(sky_shader != null, "VenueStage failed to load res://shaders/sky_backdrop.gdshader")
-
-	_outline_mat = ShaderMaterial.new()
-	_outline_mat.shader = outline_shader
-	_outline_mat.set_shader_parameter("outline_color", Color(0.045, 0.045, 0.06, 1.0))
-	_outline_mat.set_shader_parameter("outline_width_px", 2.0)
-	_outline_mat.set_shader_parameter("viewport_resolution", Vector2(960.0, 540.0))
-	_outline_mat.set_shader_parameter("max_world_extrusion", 0.026)
 
 	_court_mat = ShaderMaterial.new()
 	_court_mat.shader = toon_shader
 	_court_mat.set_shader_parameter("diffuse_gain", 0.38)
 	_court_mat.set_shader_parameter("max_diffuse_factor", 0.86)
 	_court_mat.set_shader_parameter("ambient_lift", 0.06)
+	_court_mat.set_shader_parameter("cel_softness", 0.025)
+	_court_mat.set_shader_parameter("rim_strength", 0.0)
 
 	_framing_mat = ShaderMaterial.new()
 	_framing_mat.shader = toon_shader
 	_framing_mat.set_shader_parameter("diffuse_gain", 0.30)
 	_framing_mat.set_shader_parameter("max_diffuse_factor", 0.60)
 	_framing_mat.set_shader_parameter("ambient_lift", 0.0)
+	_framing_mat.set_shader_parameter("cel_softness", 0.025)
 
 	_hero_mat = ShaderMaterial.new()
 	_hero_mat.shader = toon_shader
 	_hero_mat.set_shader_parameter("use_alpha_emissive_mask", 1.0)
 	_hero_mat.set_shader_parameter("diffuse_gain", 0.36)
 	_hero_mat.set_shader_parameter("max_diffuse_factor", 0.80)
-	_hero_mat.set_shader_parameter("ambient_lift", 0.04)
-	_hero_mat.next_pass = _outline_mat
+	_hero_mat.set_shader_parameter("ambient_lift", 0.05)
+	_hero_mat.set_shader_parameter("cel_softness", 0.04)
+	_hero_mat.set_shader_parameter("rim_strength", 0.14)
+	_hero_mat.set_shader_parameter("rim_color", Color(1.0, 0.92, 0.78, 1.0))
 
 	_accent_mat = ShaderMaterial.new()
 	_accent_mat.shader = toon_shader
@@ -342,9 +337,9 @@ func _ensure_initialized() -> void:
 	_horizon_mat.set_shader_parameter("ambient_lift", 0.08)
 
 	_court_mesh_instance = _create_zone_node("CourtZone", _court_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
-	_framing_mesh_instance = _create_zone_node("FramingZone", _framing_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_ON)
+	_framing_mesh_instance = _create_zone_node("FramingZone", _framing_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
 	_hero_mesh_instance = _create_zone_node("HeroPropsZone", _hero_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_ON)
-	_accent_mesh_instance = _create_zone_node("AccentZone", _accent_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_ON)
+	_accent_mesh_instance = _create_zone_node("AccentZone", _accent_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
 	_net_mesh_instance = _create_zone_node("NetZone", _net_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
 	_signage_mesh_instance = _create_zone_node("SignageZone", _signage_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
 	_backdrop_mesh_instance = _create_zone_node("BackdropZone", _backdrop_mat, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
@@ -422,6 +417,12 @@ func _apply_material_colors(preset_id: StringName, palette: VenuePaletteData) ->
 		framing_cap = 0.62
 	_court_mat.set_shader_parameter("max_diffuse_factor", court_cap)
 	_court_mat.set_shader_parameter("ambient_lift", court_lift)
+	var is_indoor_wood: bool = (
+		preset_id == VenuePaletteData.PRESET_SCHOOL_GYM
+		or preset_id == VenuePaletteData.PRESET_COLLEGE_ARENA
+		or preset_id == VenuePaletteData.PRESET_PRO_ARENA
+	)
+	_court_mat.set_shader_parameter("hardwood_sheen", 0.26 if is_indoor_wood else 0.0)
 	_framing_mat.set_shader_parameter("max_diffuse_factor", framing_cap)
 
 

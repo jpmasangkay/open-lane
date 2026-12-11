@@ -205,6 +205,9 @@ func _ensure_initialized() -> void:
 	_crowd_material.set_shader_parameter("diffuse_gain", 0.36)
 	_crowd_material.set_shader_parameter("max_diffuse_factor", 0.74)
 	_crowd_material.set_shader_parameter("ambient_lift", 0.14)
+	_crowd_material.set_shader_parameter("cel_softness", 0.04)
+	_crowd_material.set_shader_parameter("rim_strength", 0.08)
+	_crowd_material.set_shader_parameter("rim_color", Color(1.0, 0.90, 0.74, 1.0))
 
 	_variant_meshes.resize(VARIANT_COUNT)
 	_variant_tri_counts.resize(VARIANT_COUNT)
@@ -269,6 +272,12 @@ func _update_transforms() -> void:
 		return
 
 	var t: float = _anim_time_sec
+	var state_id: int = 0
+	if _reaction_state == STATE_CHEER:
+		state_id = 1
+	elif _reaction_state == STATE_GROAN:
+		state_id = 2
+
 	var captured_first: bool = false
 	for v: int in range(VARIANT_COUNT):
 		var mm: MultiMesh = _multi_meshes[v].multimesh
@@ -286,36 +295,41 @@ func _update_transforms() -> void:
 			var base_scale: Vector3 = scales[i]
 			var ph: float = phases[i]
 
-			var dy: float = 0.0
-			var pitch: float = 0.0
-			var yaw_delta: float = 0.0
-			var roll: float = 0.0
-			var stretch: Vector3 = Vector3.ONE
-
-			if _reaction_state == STATE_IDLE:
+			var xform: Transform3D
+			if state_id == 0:
 				var sway: float = sin(t * 2.1 + ph)
-				dy = absf(sway) * 0.025
-				yaw_delta = sway * 0.055
-			elif _reaction_state == STATE_CHEER:
+				var yaw_ang: float = base_yaw + sway * 0.055
+				var cy: float = cos(yaw_ang)
+				var sy: float = sin(yaw_ang)
+				var sx: float = base_scale.x
+				var sy_sc: float = base_scale.y
+				var sz: float = base_scale.z
+				var b_idle: Basis = Basis(
+					Vector3(cy * sx, 0.0, -sy * sx),
+					Vector3(0.0, sy_sc, 0.0),
+					Vector3(sy * sz, 0.0, cy * sz)
+				)
+				xform = Transform3D(b_idle, Vector3(base_pos.x, base_pos.y + absf(sway) * 0.025, base_pos.z))
+			elif state_id == 1:
 				var hop: float = absf(sin(t * 7.8 + ph))
-				dy = 0.06 + hop * 0.26
-				pitch = -0.10 - hop * 0.12
-				roll = sin(t * 6.2 + ph) * 0.10
-				stretch = Vector3(1.0 - hop * 0.06, 1.04 + hop * 0.14, 1.0 - hop * 0.06)
-			elif _reaction_state == STATE_GROAN:
+				var pitch: float = -0.10 - hop * 0.12
+				var roll: float = sin(t * 6.2 + ph) * 0.10
+				var rot_basis: Basis = Basis.from_euler(Vector3(pitch, base_yaw, roll))
+				var w_sc: float = 1.0 - hop * 0.06
+				var h_sc: float = 1.04 + hop * 0.14
+				xform = Transform3D(
+					rot_basis.scaled(Vector3(base_scale.x * w_sc, base_scale.y * h_sc, base_scale.z * w_sc)),
+					Vector3(base_pos.x, base_pos.y + 0.06 + hop * 0.26, base_pos.z)
+				)
+			else:
 				var shake: float = sin(t * 3.4 + ph)
-				dy = -0.11
-				pitch = 0.28 + absf(shake) * 0.05
-				yaw_delta = shake * 0.15
-				stretch = Vector3(1.06, 0.85, 1.06)
+				var pitch_g: float = 0.28 + absf(shake) * 0.05
+				var rot_g: Basis = Basis.from_euler(Vector3(pitch_g, base_yaw + shake * 0.15, 0.0))
+				xform = Transform3D(
+					rot_g.scaled(Vector3(base_scale.x * 1.06, base_scale.y * 0.85, base_scale.z * 1.06)),
+					Vector3(base_pos.x, base_pos.y - 0.11, base_pos.z)
+				)
 
-			var rot_basis: Basis = Basis.from_euler(Vector3(pitch, base_yaw + yaw_delta, roll))
-			var final_scale: Vector3 = Vector3(
-				base_scale.x * stretch.x,
-				base_scale.y * stretch.y,
-				base_scale.z * stretch.z
-			)
-			var xform: Transform3D = Transform3D(rot_basis.scaled(final_scale), base_pos + Vector3(0.0, dy, 0.0))
 			mm.set_instance_transform(i, xform)
 			if not captured_first:
 				_last_first_transform = xform

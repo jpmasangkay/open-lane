@@ -162,9 +162,9 @@ static func build_venue(
 		court_tris + framing_tris + hero_tris + accent_tris + net_tris
 		+ signage_tris + backdrop_tris + horizon_tris
 	)
-	# Outline next_pass draws hero_props_mesh a second time with inverted hull
-	result.outline_triangle_count = hero_tris
-	result.total_rendered_triangles = result.base_triangle_count + result.outline_triangle_count
+	# Style A pivot: zero inverted-hull outline next_pass on venues
+	result.outline_triangle_count = 0
+	result.total_rendered_triangles = result.base_triangle_count
 
 	var draw_calls: int = 0
 	if court_tris > 0:
@@ -172,7 +172,7 @@ static func build_venue(
 	if framing_tris > 0:
 		draw_calls += 1
 	if hero_tris > 0:
-		draw_calls += 2 # Main toon pass + 2px inverted-hull outline next_pass
+		draw_calls += 1
 	if accent_tris > 0:
 		draw_calls += 1
 	if net_tris > 0:

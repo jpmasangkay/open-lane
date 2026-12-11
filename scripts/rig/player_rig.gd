@@ -1,11 +1,11 @@
 class_name PlayerRig
 extends Node3D
 ## Authoritative 17-joint Node3D basketball character rig with draw-call-safe internal
-## rigid-weighted Skeleton3D skinning (<= 4 draw calls per player: body toon + 2px outline
-## next_pass + 5x7 jersey glyph strip + grounded contact shadow disc).
+## smooth-weighted Skeleton3D skinning (<= 3 draw calls per player: Style A cel+rim body +
+## 5x7 jersey glyph strip + grounded contact shadow disc; ZERO inverted-hull outline pass).
 
 const JOINT_COUNT: int = BodyTypeData.JOINT_COUNT
-const MAX_DRAW_CALLS_PER_PLAYER: int = 4
+const MAX_DRAW_CALLS_PER_PLAYER: int = 3
 
 var _skeleton: Skeleton3D = null
 var _body_mesh_instance: MeshInstance3D = null
@@ -20,7 +20,6 @@ var _joint_by_name: Dictionary[StringName, Node3D] = {}
 var _joint_rest_positions: PackedVector3Array = PackedVector3Array()
 
 var _body_mat: ShaderMaterial = null
-var _outline_mat: ShaderMaterial = null
 var _glyph_mat: ShaderMaterial = null
 var _shadow_mat: ShaderMaterial = null
 
@@ -163,6 +162,11 @@ func get_chest_attachment() -> BoneAttachment3D:
 	return _spine_attachment
 
 
+func get_body_mesh_instance() -> MeshInstance3D:
+	_ensure_initialized()
+	return _body_mesh_instance
+
+
 func get_glyph_mesh_instance() -> MeshInstance3D:
 	_ensure_initialized()
 	return _glyph_mesh_instance
@@ -290,10 +294,10 @@ static func _basis_from_neg_y(neg_y_dir: Vector3, x_hint: Vector3) -> Basis:
 
 
 func get_estimated_draw_calls() -> int:
-	# Body toon (1) + Body outline next_pass (1) + Jersey 5x7 glyphs (1) + Contact shadow (1) = 4
+	# Style A single-pass cel+rim body (1) + Jersey 5x7 glyphs (1) + Contact shadow (1) = 3
 	var calls: int = 0
 	if _body_mesh_instance != null and _body_mesh_instance.mesh != null and _body_mesh_instance.mesh.get_surface_count() > 0:
-		calls += 2
+		calls += 1
 	if _glyph_mesh_instance != null and _glyph_mesh_instance.mesh != null and _glyph_mesh_instance.mesh.get_surface_count() > 0:
 		calls += 1
 	if _contact_shadow_instance != null and _contact_shadow_instance.visible:
@@ -356,30 +360,28 @@ func _ensure_initialized() -> void:
 	_initialized = true
 
 	var toon_shader: Shader = ResourceLoader.load("res://shaders/toon_flat.gdshader") as Shader
-	var outline_shader: Shader = ResourceLoader.load("res://shaders/outline_hull.gdshader") as Shader
 	var shadow_shader: Shader = ResourceLoader.load("res://shaders/contact_shadow.gdshader") as Shader
 	assert(toon_shader != null, "PlayerRig failed to load toon_flat.gdshader")
-	assert(outline_shader != null, "PlayerRig failed to load outline_hull.gdshader")
 	assert(shadow_shader != null, "PlayerRig failed to load contact_shadow.gdshader")
-
-	_outline_mat = ShaderMaterial.new()
-	_outline_mat.shader = outline_shader
-	_outline_mat.set_shader_parameter("outline_color", Color(0.045, 0.045, 0.06, 1.0))
-	_outline_mat.set_shader_parameter("outline_width_px", 2.0)
-	_outline_mat.set_shader_parameter("viewport_resolution", Vector2(960.0, 540.0))
-	_outline_mat.set_shader_parameter("max_world_extrusion", 0.018)
-	_outline_mat.set_shader_parameter("use_vertex_normal", 1.0)
 
 	_body_mat = ShaderMaterial.new()
 	_body_mat.shader = toon_shader
-	_body_mat.set_shader_parameter("derive_flat_normals", 1.0)
+	_body_mat.set_shader_parameter("derive_flat_normals", 0.0)
+	_body_mat.set_shader_parameter("cel_softness", 0.085)
+	_body_mat.set_shader_parameter("shadow_band_low", 0.10)
+	_body_mat.set_shader_parameter("shadow_band_high", 0.52)
+	_body_mat.set_shader_parameter("dark_step_level", 0.52)
+	_body_mat.set_shader_parameter("mid_step_level", 0.82)
+	_body_mat.set_shader_parameter("rim_strength", 0.24)
+	_body_mat.set_shader_parameter("rim_color", Color(1.0, 0.90, 0.74, 1.0))
+	_body_mat.set_shader_parameter("rim_power", 2.7)
 	_body_mat.set_shader_parameter("diffuse_gain", 0.46)
 	_body_mat.set_shader_parameter("max_diffuse_factor", 0.90)
-	_body_mat.set_shader_parameter("ambient_lift", 0.17)
-	_body_mat.next_pass = _outline_mat
+	_body_mat.set_shader_parameter("ambient_lift", 0.18)
 
 	_glyph_mat = ShaderMaterial.new()
 	_glyph_mat.shader = toon_shader
+	_glyph_mat.set_shader_parameter("cel_softness", 0.06)
 	_glyph_mat.set_shader_parameter("diffuse_gain", 0.44)
 	_glyph_mat.set_shader_parameter("max_diffuse_factor", 0.92)
 	_glyph_mat.set_shader_parameter("ambient_lift", 0.22)

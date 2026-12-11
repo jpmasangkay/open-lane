@@ -320,10 +320,6 @@ func _build_ui() -> void:
 	_groan_btn.pressed.connect(_on_crowd_pressed.bind(CrowdSystem.STATE_GROAN))
 	row1.add_child(_groan_btn)
 
-	_posterize_btn = _make_button("PosterizeBtn", "POSTERIZE: OFF", 124.0, 34.0)
-	_posterize_btn.pressed.connect(_on_posterize_pressed)
-	row1.add_child(_posterize_btn)
-
 	_fade_btn = _make_button("IntroFadeBtn", "INTRO 1.2s", 90.0, 34.0)
 	_fade_btn.pressed.connect(_on_intro_fade_pressed)
 	row1.add_child(_fade_btn)
@@ -404,7 +400,7 @@ func _build_ui() -> void:
 	_lab_angle_btn.pressed.connect(func() -> void: anim_lab_angle_cycled.emit())
 	_lab_row.add_child(_lab_angle_btn)
 
-	_row1_buttons = [_venue_btn, _team_btn, _idle_btn, _cheer_btn, _groan_btn, _posterize_btn, _fade_btn, _cam_btn]
+	_row1_buttons = [_venue_btn, _team_btn, _idle_btn, _cheer_btn, _groan_btn, _fade_btn, _cam_btn]
 	_row2_buttons = [_view_mode_btn, _hero_btn, _span_btn, _hair_btn, _gear_btn, _clip_btn, _flip_btn, _spin_btn]
 	_row3_buttons = [_lab_prev_clip_btn, _lab_next_clip_btn, _lab_speed_btn, _lab_pause_btn, _lab_prev_frame_btn, _lab_next_frame_btn, _lab_angle_btn]
 	_wire_gamepad_focus()
@@ -421,26 +417,27 @@ func _make_button(btn_name: String, label: String, min_width: float, min_height:
 
 
 func _wire_gamepad_focus() -> void:
-	var count: int = _row1_buttons.size()
-	for i: int in range(count):
+	var r1_count: int = _row1_buttons.size()
+	var r2_count: int = _row2_buttons.size()
+	for i: int in range(r1_count):
 		var b1: Button = _row1_buttons[i]
-		var b2: Button = _row2_buttons[i]
-		b1.focus_neighbor_left = b1.get_path_to(_row1_buttons[(i - 1 + count) % count])
-		b1.focus_neighbor_right = b1.get_path_to(_row1_buttons[(i + 1) % count])
+		b1.focus_neighbor_left = b1.get_path_to(_row1_buttons[(i - 1 + r1_count) % r1_count])
+		b1.focus_neighbor_right = b1.get_path_to(_row1_buttons[(i + 1) % r1_count])
 		b1.focus_neighbor_top = b1.get_path_to(_collapse_btn)
-		b1.focus_neighbor_bottom = b1.get_path_to(b2)
-
-		b2.focus_neighbor_left = b2.get_path_to(_row2_buttons[(i - 1 + count) % count])
-		b2.focus_neighbor_right = b2.get_path_to(_row2_buttons[(i + 1) % count])
-		b2.focus_neighbor_top = b2.get_path_to(b1)
+		b1.focus_neighbor_bottom = b1.get_path_to(_row2_buttons[mini(i, r2_count - 1)])
+	for k: int in range(r2_count):
+		var b2: Button = _row2_buttons[k]
+		b2.focus_neighbor_left = b2.get_path_to(_row2_buttons[(k - 1 + r2_count) % r2_count])
+		b2.focus_neighbor_right = b2.get_path_to(_row2_buttons[(k + 1) % r2_count])
+		b2.focus_neighbor_top = b2.get_path_to(_row1_buttons[mini(k, r1_count - 1)])
 		if not _row3_buttons.is_empty():
-			b2.focus_neighbor_bottom = b2.get_path_to(_row3_buttons[mini(i, _row3_buttons.size() - 1)])
+			b2.focus_neighbor_bottom = b2.get_path_to(_row3_buttons[mini(k, _row3_buttons.size() - 1)])
 	var r3_count: int = _row3_buttons.size()
 	for j: int in range(r3_count):
 		var b3: Button = _row3_buttons[j]
 		b3.focus_neighbor_left = b3.get_path_to(_row3_buttons[(j - 1 + r3_count) % r3_count])
 		b3.focus_neighbor_right = b3.get_path_to(_row3_buttons[(j + 1) % r3_count])
-		b3.focus_neighbor_top = b3.get_path_to(_row2_buttons[mini(j, count - 1)])
+		b3.focus_neighbor_top = b3.get_path_to(_row2_buttons[mini(j, r2_count - 1)])
 	_collapse_btn.focus_neighbor_bottom = _collapse_btn.get_path_to(_venue_btn)
 	if _builder_btn != null:
 		_builder_btn.focus_neighbor_right = _builder_btn.get_path_to(_collapse_btn)

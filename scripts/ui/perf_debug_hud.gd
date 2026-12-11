@@ -18,6 +18,8 @@ var _world_viewport: SubViewport = null
 var _expanded: bool = true
 var _bottom_left_dock: bool = false
 var _refresh_accum: float = 0.0
+var _ema_delta_sec: float = 1.0 / 60.0
+var _ema_frames: int = 0
 
 var _last_fps: float = 0.0
 var _last_draw_calls: int = 0
@@ -95,6 +97,9 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
+	if delta > 0.0001 and delta < 0.25:
+		_ema_delta_sec = delta if _ema_frames == 0 else lerpf(_ema_delta_sec, delta, 0.18)
+		_ema_frames += 1
 	if not _expanded:
 		return
 	var clamped_delta: float = minf(delta, 0.25)
@@ -105,7 +110,9 @@ func _process(delta: float) -> void:
 
 
 func sample_metrics() -> void:
-	_last_fps = Engine.get_frames_per_second()
+	var engine_fps: float = Engine.get_frames_per_second()
+	var ema_fps: float = (1.0 / maxf(_ema_delta_sec, 0.0005)) if _ema_frames >= 8 else engine_fps
+	_last_fps = ema_fps if _ema_frames >= 8 else engine_fps
 	_last_draw_calls = RenderingServer.get_rendering_info(
 		RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME
 	)
@@ -208,7 +215,7 @@ func _update_label_text() -> void:
 	if _metrics_label == null:
 		return
 
-	var world_size: Vector2i = _world_viewport.size if _world_viewport != null else Vector2i(960, 540)
+	var world_size: Vector2i = _world_viewport.size if _world_viewport != null else Vector2i(1280, 720)
 	var within_budget: bool = is_within_budget()
 	var status_tag: String = "OK" if within_budget else "OVER"
 

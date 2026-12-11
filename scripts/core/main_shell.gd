@@ -1,14 +1,14 @@
 class_name MainShell
 extends Node
-## Dual-resolution boot shell: locks 3D world rendering to a 960x540 SubViewport
-## with nearest-neighbor integer-ish scaling while rendering HUD/UI at native resolution.
-## Phase 1 mounts VenueStage, optional 32-step posterize display pass, broadcast intro
-## fade-up (<= 1.5s), and the touch/gamepad Phase 1 Showcase HUD.
+## Style A native-resolution boot shell: renders the 3D world at crisp native window/viewport
+## resolution (1.0 scale on desktop, configurable 0.85-1.0 on mobile; zero 960x540 nearest-neighbor
+## pixel crunch and zero posterize pass) while rendering HUD/UI on a separate crisp native CanvasLayer.
 
-const WORLD_WIDTH: int = 960
-const WORLD_HEIGHT: int = 540
+const WORLD_WIDTH: int = 1280
+const WORLD_HEIGHT: int = 720
 const WORLD_RESOLUTION: Vector2i = Vector2i(WORLD_WIDTH, WORLD_HEIGHT)
-const INTEGER_SNAP_TOLERANCE: float = 1.12
+const MIN_RENDER_SCALE: float = 0.85
+const MAX_RENDER_SCALE: float = 1.0
 const BROADCAST_CAMERA_FOV: float = 55.0
 const MAX_INTRO_FADE_SEC: float = 1.5
 const DEFAULT_INTRO_FADE_SEC: float = 1.2
@@ -37,7 +37,7 @@ var _active_preset_id: StringName = VenuePaletteData.PRESET_DRIVEWAY
 var _active_team_label: String = "Venue Default"
 var _active_team_primary: Color = Color(-1.0, -1.0, -1.0, 1.0)
 var _active_team_accent: Color = Color(-1.0, -1.0, -1.0, 1.0)
-var _posterize_mat: ShaderMaterial = null
+var _render_scale: float = 1.0
 var _posterize_enabled: bool = false
 
 var _intro_fade_remaining_sec: float = 0.0
@@ -47,7 +47,6 @@ var _intro_fade_duration_sec: float = DEFAULT_INTRO_FADE_SEC
 func _ready() -> void:
 	_configure_world_viewport()
 	_bind_world_display()
-	_setup_posterize_material()
 	_configure_intro_fade_overlay()
 	_connect_signals()
 
@@ -147,26 +146,28 @@ func apply_venue(
 	_active_palette = _venue_stage.get_active_palette()
 	if _rig_showcase != null:
 		_rig_showcase.set_team_colors(_venue_stage.get_active_team_primary(), _active_palette.accent_color)
-	_sync_posterize_colors()
 	_configure_boot_hud()
 	return build_result
 
 
-func set_posterize_enabled(enabled: bool) -> void:
-	_posterize_enabled = enabled
-	if _posterize_mat != null:
-		_posterize_mat.set_shader_parameter("enabled", enabled)
-	if _showcase_hud != null and _venue_stage != null:
-		_showcase_hud.sync_state(
-			_active_preset_id,
-			_venue_stage.get_crowd_system().get_reaction_state(),
-			_posterize_enabled,
-			_venue_stage.is_orbit_enabled()
-		)
+func set_render_scale(scale_val: float) -> void:
+	_render_scale = clampf(scale_val, MIN_RENDER_SCALE, MAX_RENDER_SCALE)
+	_on_root_viewport_resized()
+
+
+func get_render_scale() -> float:
+	return _render_scale
+
+
+func set_posterize_enabled(_enabled: bool) -> void:
+	# Style A pivot removed the pixel-posterize pass; keep method as safe no-op for legacy signals.
+	_posterize_enabled = false
+	if _world_display != null:
+		_world_display.material = null
 
 
 func is_posterize_enabled() -> bool:
-	return _posterize_enabled
+	return false
 
 
 func play_broadcast_intro_fade(duration_sec: float = DEFAULT_INTRO_FADE_SEC) -> void:
@@ -253,31 +254,26 @@ func get_active_palette() -> VenuePaletteData:
 static func compute_display_rect(window_size: Vector2) -> Rect2:
 	if window_size.x <= 0.0 or window_size.y <= 0.0:
 		return Rect2(Vector2.ZERO, Vector2(float(WORLD_WIDTH), float(WORLD_HEIGHT)))
+	return Rect2(Vector2.ZERO, window_size)
 
-	var raw_scale: float = minf(
-		window_size.x / float(WORLD_WIDTH),
-		window_size.y / float(WORLD_HEIGHT)
-	)
-	var applied_scale: float = raw_scale
-	if raw_scale >= 1.0:
-		var floored_scale: float = floorf(raw_scale)
-		if floored_scale >= 1.0 and (raw_scale / floored_scale) <= INTEGER_SNAP_TOLERANCE:
-			applied_scale = floored_scale
 
-	var display_size: Vector2 = Vector2(
-		roundf(float(WORLD_WIDTH) * applied_scale),
-		roundf(float(WORLD_HEIGHT) * applied_scale)
+static func compute_native_viewport_size(window_size: Vector2, render_scale: float = 1.0) -> Vector2i:
+	var vis: Vector2 = window_size
+	if vis.x < 64.0 or vis.y < 64.0:
+		vis = Vector2(float(WORLD_WIDTH), float(WORLD_HEIGHT))
+	var sc: float = clampf(render_scale, MIN_RENDER_SCALE, MAX_RENDER_SCALE)
+	return Vector2i(
+		maxi(320, int(roundf(vis.x * sc))),
+		maxi(180, int(roundf(vis.y * sc)))
 	)
-	var origin: Vector2 = ((window_size - display_size) * 0.5).floor()
-	assert(display_size.x > 0.0 and display_size.y > 0.0, "Computed display rect must have positive size")
-	return Rect2(origin, display_size)
 
 
 func _configure_world_viewport() -> void:
 	assert(_world_viewport != null, "MainShell requires %WorldSubViewport")
+	_render_scale = 0.90 if OS.has_feature("mobile") else 1.0
 	_world_viewport.size = WORLD_RESOLUTION
 	_world_viewport.own_world_3d = true
-	_world_viewport.msaa_3d = Viewport.MSAA_DISABLED
+	_world_viewport.msaa_3d = Viewport.MSAA_2X
 	_world_viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 	_world_viewport.use_taa = false
 	_world_viewport.scaling_3d_scale = 1.0
@@ -290,31 +286,10 @@ func _configure_world_viewport() -> void:
 func _bind_world_display() -> void:
 	assert(_world_display != null, "MainShell requires %WorldDisplay")
 	_world_display.texture = _world_viewport.get_texture()
-	_world_display.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_world_display.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	_world_display.material = null
 	_world_display.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_world_display.stretch_mode = TextureRect.STRETCH_SCALE
-
-
-func _setup_posterize_material() -> void:
-	var shader: Shader = ResourceLoader.load("res://shaders/posterize_display.gdshader") as Shader
-	assert(shader != null, "MainShell failed to load res://shaders/posterize_display.gdshader")
-	_posterize_mat = ShaderMaterial.new()
-	_posterize_mat.shader = shader
-	_posterize_mat.set_shader_parameter("enabled", _posterize_enabled)
-	_posterize_mat.set_shader_parameter("steps_per_channel", 32.0)
-	_world_display.material = _posterize_mat
-
-
-func _sync_posterize_colors() -> void:
-	if _posterize_mat == null or _active_palette == null:
-		return
-	var resolved_primary: Color = (
-		_venue_stage.get_active_team_primary()
-		if _venue_stage != null
-		else VenueBuilder.get_default_primary_color(_active_preset_id)
-	)
-	_posterize_mat.set_shader_parameter("team_accent_color", _active_palette.accent_color)
-	_posterize_mat.set_shader_parameter("team_primary_color", resolved_primary)
 
 
 func _configure_intro_fade_overlay() -> void:
@@ -376,16 +351,17 @@ func _configure_boot_hud() -> void:
 
 	var light_count: int = _venue_stage.get_active_light_count() if _venue_stage != null else 2
 	var crowd_count: int = _venue_stage.get_crowd_system().get_active_spectator_count() if _venue_stage != null else 0
+	var vp_size: Vector2i = _world_viewport.size if _world_viewport != null else WORLD_RESOLUTION
 	if _boot_badge_label != null:
 		_boot_badge_label.add_theme_color_override("font_color", BroadcastTheme.COLOR_TEXT_LIGHT)
 		_boot_badge_label.text = (
 			"OPEN LANE  |  %s  |  %s\n"
-			+ "3D: %dx%d NEAREST  |  LIGHTS: %d/6  |  CROWD: %d"
+			+ "3D: %dx%d NATIVE  |  LIGHTS: %d/6  |  CROWD: %d"
 		) % [
 			String(_active_preset_id),
 			_active_team_label,
-			WORLD_WIDTH,
-			WORLD_HEIGHT,
+			vp_size.x,
+			vp_size.y,
 			light_count,
 			crowd_count,
 		]
@@ -617,6 +593,9 @@ func _on_root_viewport_resized() -> void:
 	if root_vp == null:
 		return
 	var visible_size: Vector2 = root_vp.get_visible_rect().size
-	var target_rect: Rect2 = compute_display_rect(visible_size)
-	_world_display.position = target_rect.position
-	_world_display.size = target_rect.size
+	if _world_viewport != null:
+		var target_vp_size: Vector2i = compute_native_viewport_size(visible_size, _render_scale)
+		if _world_viewport.size != target_vp_size:
+			_world_viewport.size = target_vp_size
+	if _active_palette != null:
+		_configure_boot_hud()

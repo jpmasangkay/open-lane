@@ -14,10 +14,10 @@ script = ExtResource("1_main_shell")
 unique_name_in_owner = true
 own_world_3d = true
 handle_input_locally = false
-msaa_3d = 0
+msaa_3d = 1
 screen_space_aa = 0
 use_taa = false
-size = Vector2i(960, 540)
+size = Vector2i(1280, 720)
 render_target_update_mode = 4
 
 [node name="WorldRoot" type="Node3D" parent="WorldSubViewport"]
@@ -68,7 +68,12 @@ color = Color(0.07, 0.075, 0.09, 1)
 
 [node name="WorldDisplay" type="TextureRect" parent="WorldDisplayLayer"]
 unique_name_in_owner = true
-texture_filter = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+texture_filter = 2
 mouse_filter = 2
 expand_mode = 1
 stretch_mode = 0
