@@ -2,7 +2,8 @@
 
 1. **Engine & Renderer:** Godot 4.7.2 stable, Compatibility (`gl_compatibility`) renderer ONLY. Zero external addons or plugins.
 2. **Language Standard:** Strict-typed GDScript everywhere (explicit types on all variables, parameters, return values, and typed arrays/dictionaries). Zero untyped warnings.
-3. **100% Procedural Asset Policy:** NO imported `.glb`, `.obj`, `.png`, `.jpg`, `.ttf`, `.otf`, `.wav`, `.ogg`, or `.mp3` files. Every mesh (`SurfaceTool`/`ArrayMesh`), material/shader, UI graphic, 5x7 bitmap glyph quad, and synthesized `AudioStreamWAV` MUST be generated purely in code.
+3. **100% Procedural Asset Policy (with Narrow Mocap-Data Exception):** All meshes (`SurfaceTool`/`ArrayMesh`), rigs/skeletons, venues, materials/shaders, procedural textures, UI graphics, 5x7 bitmap glyph quads, and synthesized `AudioStreamWAV` audio MUST remain **100% procedural/code-generated**.
+   - **Animation-Data Exception Only:** Baked `.tres` animation clip resources under `resources/animations/mocap/` retargeted offline from royalty-free commercial mocap sources (kept outside Git in `raw_mocap/`) are permitted. Zero raw `.fbx`, `.glb`, `.obj`, `.png`, `.jpg`, `.ttf`, `.otf`, `.wav`, `.ogg`, or `.mp3` files may exist in tracked `res://` directories.
 4. **Narrative Fidelity:** `docs/open_lane_narrative_bible.pdf` is the sole source of truth for all teams (real USA high schools, real NCAA D1 colleges, all 30 NBA teams), original NPCs, story acts, 16 Key Games, playoff arcs, 12 side quests, 6 sponsors, 60 social posts, choice matrix, 4 endings, and 10 cutscene shot lists. NEVER invent plot, fake teams, or unapproved characters. Implement all narrative content as typed `Resource` data matching the appendix schemas (`PlayerData`, `TeamData`, `KeyGameData`, `StoryNodeData`, `ChoiceData`).
 5. **Rendering Architecture:**
    - 3D world renders inside a `960x540` `SubViewport` with nearest-neighbor scaling.

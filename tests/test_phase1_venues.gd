@@ -23,6 +23,7 @@ const PHASE1_SHADERS: PackedStringArray = [
 ]
 
 const BANNED_ASSET_EXTENSIONS: PackedStringArray = [
+	"fbx",
 	"glb",
 	"obj",
 	"png",
@@ -96,7 +97,7 @@ func _scan_banned_assets(dir_path: String, violations: PackedStringArray, depth:
 	dir.list_dir_begin()
 	var entry: String = dir.get_next()
 	while not entry.is_empty():
-		if entry == "." or entry == ".." or entry == ".godot" or entry == ".git" or entry == "captures":
+		if entry == "." or entry == ".." or entry == ".godot" or entry == ".git" or entry == "captures" or entry == "raw_mocap":
 			entry = dir.get_next()
 			continue
 		var full_path: String = dir_path.path_join(entry)

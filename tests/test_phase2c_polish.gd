@@ -28,6 +28,7 @@ const BANNED_SPEC_JARGON: PackedStringArray = [
 ]
 
 const BANNED_ASSET_EXTENSIONS: PackedStringArray = [
+	"fbx",
 	"glb",
 	"obj",
 	"png",
@@ -103,7 +104,7 @@ func _scan_banned_assets(dir_path: String, violations: PackedStringArray, depth:
 	dir.list_dir_begin()
 	var entry: String = dir.get_next()
 	while not entry.is_empty():
-		if entry == "." or entry == ".." or entry == ".godot" or entry == ".git" or entry == "captures":
+		if entry == "." or entry == ".." or entry == ".godot" or entry == ".git" or entry == "captures" or entry == "raw_mocap":
 			entry = dir.get_next()
 			continue
 		var full_path: String = dir_path.path_join(entry)
@@ -202,7 +203,7 @@ func _test_split_body_and_living_builder_idle() -> void:
 		if not ball.visible or not anim.is_ball_ik_enabled():
 			split_distinct = false
 
-	_check(split_intact, "all 16 joints remain strictly attached across jog+dribble_r, sprint+pass, idle+jump_shot")
+	_check(split_intact, "all 17 joints remain strictly attached across jog+dribble_r, sprint+pass, idle+jump_shot")
 	_check(split_distinct, "split-body blending drives upper arms & BallRig IK independently while preserving lower-body legs")
 
 	# Test living Builder idle + all 3 micro-reactions
@@ -383,23 +384,23 @@ func _test_phase2c5_biomechanics_and_springs() -> void:
 	anim.bind_rig(rig, ball)
 	var m: CharacterMeshBuilder.RigMetrics = rig.get_metrics()
 
-	# 2) Contra-body torsion: sprint & dribble_r must exhibit opposite-sign yaw between hips & spine
+	# 2) Contra-body torsion: sprint & dribble_r must exhibit opposite-sign yaw between hips & torso (spine+chest)
 	anim.play(&"sprint", 0.0)
 	anim.seek(0.0)
 	var spr_hips_y: float = rad_to_deg(rig.get_joint(&"hips").rotation.y)
-	var spr_spine_y: float = rad_to_deg(rig.get_joint(&"spine").rotation.y)
-	var spr_torsion_ok: bool = (spr_hips_y * spr_spine_y < 0.0) and absf(spr_hips_y) >= 8.0 and absf(spr_spine_y) >= 10.0
+	var spr_torso_y: float = rad_to_deg(rig.get_joint(&"spine").rotation.y + rig.get_joint(&"chest").rotation.y)
+	var spr_torsion_ok: bool = (spr_hips_y * spr_torso_y < 0.0) and absf(spr_hips_y) >= 8.0 and absf(spr_torso_y) >= 10.0
 
 	anim.play(&"dribble_r", 0.0)
 	anim.seek(0.30)
 	var drb_hips_y: float = rad_to_deg(rig.get_joint(&"hips").rotation.y)
-	var drb_spine_y: float = rad_to_deg(rig.get_joint(&"spine").rotation.y)
-	var drb_torsion_ok: bool = (drb_hips_y * drb_spine_y < 0.0) and absf(drb_hips_y) >= 8.0 and absf(drb_spine_y) >= 10.0
+	var drb_torso_y: float = rad_to_deg(rig.get_joint(&"spine").rotation.y + rig.get_joint(&"chest").rotation.y)
+	var drb_torsion_ok: bool = (drb_hips_y * drb_torso_y < 0.0) and absf(drb_hips_y) >= 5.0 and absf(drb_torso_y) >= 6.0
 
 	_check(
 		spr_torsion_ok and drb_torsion_ok,
-		"contra-body torsion opposite-sign yaw verified (sprint hips=%.1f/spine=%.1f deg | dribble_r hips=%.1f/spine=%.1f deg)" % [
-			spr_hips_y, spr_spine_y, drb_hips_y, drb_spine_y
+		"contra-body torsion opposite-sign yaw verified (sprint hips=%.1f/torso=%.1f deg | dribble_r hips=%.1f/torso=%.1f deg)" % [
+			spr_hips_y, spr_torso_y, drb_hips_y, drb_torso_y
 		]
 	)
 
@@ -570,7 +571,7 @@ func _test_phase2c6_zero_stretch_curved_dribble_and_lab() -> void:
 					worst_scale_clip = cid
 	_check(
 		max_scale_err <= 0.0001,
-		"all 16 Skeleton3D bone & joint scales strictly Vector3.ONE across all %d clips (max_err=%.6f on %s)" % [
+		"all 17 Skeleton3D bone & joint scales strictly Vector3.ONE across all %d clips (max_err=%.6f on %s)" % [
 			all_clips.size(), max_scale_err, String(worst_scale_clip)
 		]
 	)

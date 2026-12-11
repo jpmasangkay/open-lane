@@ -22,6 +22,7 @@ const PHASE2A_SCRIPTS: PackedStringArray = [
 ]
 
 const BANNED_ASSET_EXTENSIONS: PackedStringArray = [
+	"fbx",
 	"glb",
 	"obj",
 	"png",
@@ -43,7 +44,7 @@ func _init() -> void:
 
 
 func _run_all_tests() -> void:
-	print("=== OPEN LANE: PHASE 2A GLYPHS, 16-JOINT RIG & ANIMATIONS VERIFICATION ===")
+	print("=== OPEN LANE: PHASE 2A GLYPHS, 17-JOINT RIG & ANIMATIONS VERIFICATION ===")
 	_test_procedural_asset_policy()
 	_test_scripts_and_shaders()
 	_test_glyph_mesh_builder()
@@ -89,7 +90,7 @@ func _scan_banned_assets(dir_path: String, violations: PackedStringArray, depth:
 	dir.list_dir_begin()
 	var entry: String = dir.get_next()
 	while not entry.is_empty():
-		if entry == "." or entry == ".." or entry == ".godot" or entry == ".git" or entry == "captures":
+		if entry == "." or entry == ".." or entry == ".godot" or entry == ".git" or entry == "captures" or entry == "raw_mocap":
 			entry = dir.get_next()
 			continue
 		var full_path: String = dir_path.path_join(entry)
@@ -179,7 +180,7 @@ func _count_lit_pixels(text: String) -> int:
 
 
 func _test_player_rig_hierarchy_skinning_and_wingspan() -> void:
-	print("[4/8] 16-Joint Node3D Hierarchy, Rigid Skinning & Wingspan Math")
+	print("[4/8] 17-Joint Node3D Hierarchy, Rigid Skinning & Wingspan Math")
 	var rig: PlayerRig = PlayerRig.new()
 	root.add_child(rig)
 
@@ -193,7 +194,7 @@ func _test_player_rig_hierarchy_skinning_and_wingspan() -> void:
 
 	rig.apply_player_data(key_data, dunbar)
 
-	# Verify exact 16 joints & authoritative parenting
+	# Verify exact 17 joints & authoritative parenting
 	var parents: PackedInt32Array = CharacterMeshBuilder.get_bone_parents()
 	var hierarchy_ok: bool = true
 	for i: int in range(PlayerRig.JOINT_COUNT):
@@ -207,7 +208,7 @@ func _test_player_rig_hierarchy_skinning_and_wingspan() -> void:
 			if j_node.get_parent() != expected_parent:
 				hierarchy_ok = false
 				break
-	_check(hierarchy_ok, "all 16 authoritative Node3D joints match BodyTypeData.JOINT_NAMES & hierarchy")
+	_check(hierarchy_ok, "all 17 authoritative Node3D joints match BodyTypeData.JOINT_NAMES & hierarchy")
 
 	# Verify single rigid-weighted body mesh & <= 4 draw calls
 	var body_mi: MeshInstance3D = rig.get_node_or_null("ProceduralSkeleton/CharacterBodyMesh") as MeshInstance3D
@@ -226,15 +227,15 @@ func _test_player_rig_hierarchy_skinning_and_wingspan() -> void:
 	_check(skin_ok and no_nan, "rigid-weighted single body ArrayMesh has valid ARRAY_BONES, ARRAY_WEIGHTS & finite verts (%d tris)" % rig.get_body_triangle_count())
 	_check(rig.get_estimated_draw_calls() <= MAX_DRAW_CALLS_PER_PLAYER, "PlayerRig stays <= %d draw calls (actual=%d)" % [MAX_DRAW_CALLS_PER_PLAYER, rig.get_estimated_draw_calls()])
 
-	# Verify jersey glyph strip locked directly to Skeleton3D 'spine' BoneAttachment3D (1 draw call)
-	var spine_attach: BoneAttachment3D = rig.get_spine_attachment()
+	# Verify jersey glyph strip locked directly to Skeleton3D 'chest' BoneAttachment3D (1 draw call)
+	var spine_attach: BoneAttachment3D = rig.get_chest_attachment()
 	var glyph_mi: MeshInstance3D = rig.get_glyph_mesh_instance()
 	_check(
 		spine_attach != null and spine_attach.get_parent() == rig.get_skeleton()
-		and spine_attach.bone_name == "spine" and spine_attach.bone_idx == CharacterMeshBuilder.BONE_SPINE
+		and spine_attach.bone_name == "chest" and spine_attach.bone_idx == CharacterMeshBuilder.BONE_CHEST
 		and glyph_mi != null and glyph_mi.get_parent() == spine_attach
 		and glyph_mi.mesh != null and glyph_mi.mesh.get_surface_count() == 1,
-		"5x7 jersey glyph strip bound to Skeleton3D 'spine' BoneAttachment3D as 1 draw call"
+		"5x7 jersey glyph strip bound to Skeleton3D 'chest' BoneAttachment3D as 1 draw call"
 	)
 
 	# Verify horizontal symmetry around X=0, flush torso offset, and shoulder fit across SLIM/AVG/HEAVY
@@ -256,10 +257,10 @@ func _test_player_rig_hierarchy_skinning_and_wingspan() -> void:
 		var bn_max_x: float = -999.0
 		var bname_min_x: float = 999.0
 		var bname_max_x: float = -999.0
-		var back_name_split_y: float = pm.torso_h * 0.60
+		var back_name_split_y: float = pm.torso_h * 0.60 - pm.chest_local_y
 
 		for v: Vector3 in g_verts:
-			var f_y: float = clampf(v.y / maxf(pm.torso_h, 0.01), 0.0, 1.0)
+			var f_y: float = clampf((v.y + pm.chest_local_y) / maxf(pm.torso_h, 0.01), 0.0, 1.0)
 			var expected_surf_z: float = CharacterMeshBuilder.get_torso_surface_z(pm, f_y)
 			var clearance: float = absf(v.z) - expected_surf_z
 			max_surface_err_m = maxf(max_surface_err_m, absf(clearance - CharacterMeshBuilder.JERSEY_GLYPH_SURFACE_OFFSET_M))
@@ -394,8 +395,8 @@ func _test_animations_and_jumpshot_apex() -> void:
 	var glyph_centers: Array[Vector3] = _compute_front_back_glyph_local_centers(glyph_mi.mesh as ArrayMesh)
 	var front_glyph_local: Vector3 = glyph_centers[0]
 	var back_glyph_local: Vector3 = glyph_centers[1]
-	var front_surface_local: Vector3 = Vector3(0.0, front_glyph_local.y, -CharacterMeshBuilder.get_torso_surface_z(m, front_glyph_local.y / m.torso_h))
-	var back_surface_local: Vector3 = Vector3(0.0, back_glyph_local.y, CharacterMeshBuilder.get_torso_surface_z(m, back_glyph_local.y / m.torso_h))
+	var front_surface_local: Vector3 = Vector3(0.0, front_glyph_local.y, -CharacterMeshBuilder.get_torso_surface_z(m, (front_glyph_local.y + m.chest_local_y) / m.torso_h))
+	var back_surface_local: Vector3 = Vector3(0.0, back_glyph_local.y, CharacterMeshBuilder.get_torso_surface_z(m, (back_glyph_local.y + m.chest_local_y) / m.torso_h))
 
 	var all_clips_valid: bool = true
 	var all_segments_intact: bool = true
@@ -437,12 +438,12 @@ func _test_animations_and_jumpshot_apex() -> void:
 				if o_err > 0.002 or bas_err > 0.005:
 					all_skeleton_locked = false
 
-			# Verify front & back jersey glyph centers stay locked <= 0.03m to Skeleton3D spine surface!
-			var spine_bone_xf: Transform3D = rig.get_bone_world_transform(CharacterMeshBuilder.BONE_SPINE)
+			# Verify front & back jersey glyph centers stay locked <= 0.03m to Skeleton3D chest surface!
+			var chest_bone_xf: Transform3D = rig.get_bone_world_transform(CharacterMeshBuilder.BONE_CHEST)
 			var front_glyph_world: Vector3 = glyph_mi.global_transform * front_glyph_local
 			var back_glyph_world: Vector3 = glyph_mi.global_transform * back_glyph_local
-			var front_surf_world: Vector3 = spine_bone_xf * front_surface_local
-			var back_surf_world: Vector3 = spine_bone_xf * back_surface_local
+			var front_surf_world: Vector3 = chest_bone_xf * front_surface_local
+			var back_surf_world: Vector3 = chest_bone_xf * back_surface_local
 			max_glyph_surface_dist = maxf(max_glyph_surface_dist, front_glyph_world.distance_to(front_surf_world))
 			max_glyph_surface_dist = maxf(max_glyph_surface_dist, back_glyph_world.distance_to(back_surf_world))
 
@@ -450,11 +451,11 @@ func _test_animations_and_jumpshot_apex() -> void:
 	_check(all_segments_intact, "zero bone detachment or NaN transforms across all 19 clips")
 	_check(
 		all_skeleton_locked,
-		"all 16 Skeleton3D bones lock 1:1 to Node3D joints across all 19 clips (pos_err=%.5fm, basis_err=%.5f)" % [max_skel_origin_err, max_skel_basis_err]
+		"all 17 Skeleton3D bones lock 1:1 to Node3D joints across all 19 clips (pos_err=%.5fm, basis_err=%.5f)" % [max_skel_origin_err, max_skel_basis_err]
 	)
 	_check(
 		max_glyph_surface_dist <= 0.03,
-		"front/back jersey glyphs stay locked <= 0.03m to Skeleton3D spine surface across all 16+ clips (max=%.4fm)" % max_glyph_surface_dist
+		"front/back jersey glyphs stay locked <= 0.03m to Skeleton3D chest surface across all 16+ clips (max=%.4fm)" % max_glyph_surface_dist
 	)
 
 	# Verify idle has athletic bent knees (not stiff upright T-pose)
@@ -590,6 +591,7 @@ func _capture_skinned_pose_signature(rig: PlayerRig) -> Array[Vector3]:
 	var bones: PackedInt32Array = PackedInt32Array([
 		CharacterMeshBuilder.BONE_HIPS,
 		CharacterMeshBuilder.BONE_SPINE,
+		CharacterMeshBuilder.BONE_CHEST,
 		CharacterMeshBuilder.BONE_HEAD,
 		CharacterMeshBuilder.BONE_ELBOW_L,
 		CharacterMeshBuilder.BONE_WRIST_L,

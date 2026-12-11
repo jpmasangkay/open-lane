@@ -1,31 +1,33 @@
 class_name CharacterMeshBuilder
 extends RefCounted
 ## Procedural sculpted Athletic Street-2K low-poly basketball character mesh generator.
-## Builds a SINGLE rigid-weighted ArrayMesh driven by a 16-bone internal Skeleton3D (<= 4 draw
+## Builds a SINGLE rigid-weighted ArrayMesh driven by a 17-bone internal Skeleton3D (<= 4 draw
 ## calls per player total including outline next_pass, 5x7 jersey glyph strip, and contact shadow).
 ## Emits smooth outward corner normals in NORMAL so outline_hull.gdshader extrudes watertight
 ## 2px silhouettes across animated limbs while toon_flat.gdshader derives crisp flat facets.
 
 const BONE_HIPS: int = 0
 const BONE_SPINE: int = 1
-const BONE_NECK: int = 2
-const BONE_HEAD: int = 3
-const BONE_SHOULDER_L: int = 4
-const BONE_ELBOW_L: int = 5
-const BONE_WRIST_L: int = 6
-const BONE_SHOULDER_R: int = 7
-const BONE_ELBOW_R: int = 8
-const BONE_WRIST_R: int = 9
-const BONE_HIP_L: int = 10
-const BONE_KNEE_L: int = 11
-const BONE_ANKLE_L: int = 12
-const BONE_HIP_R: int = 13
-const BONE_KNEE_R: int = 14
-const BONE_ANKLE_R: int = 15
+const BONE_CHEST: int = 2
+const BONE_NECK: int = 3
+const BONE_HEAD: int = 4
+const BONE_SHOULDER_L: int = 5
+const BONE_ELBOW_L: int = 6
+const BONE_WRIST_L: int = 7
+const BONE_SHOULDER_R: int = 8
+const BONE_ELBOW_R: int = 9
+const BONE_WRIST_R: int = 10
+const BONE_HIP_L: int = 11
+const BONE_KNEE_L: int = 12
+const BONE_ANKLE_L: int = 13
+const BONE_HIP_R: int = 14
+const BONE_KNEE_R: int = 15
+const BONE_ANKLE_R: int = 16
 
 const MAX_TRIANGLES: int = 8000
 const TORSO_BEVEL_RATIO: float = 0.20
 const TORSO_WAIST_DEPTH_RATIO: float = 0.85
+const CHEST_SPLIT_FRAC: float = 0.28
 const JERSEY_GLYPH_SURFACE_OFFSET_M: float = 0.008
 const FRONT_NUMBER_HEIGHT_FRAC: float = 0.50
 const BACK_NUMBER_HEIGHT_FRAC: float = 0.43
@@ -42,6 +44,8 @@ class RigMetrics extends RefCounted:
 	var arm_scale: float = 1.0
 	var hip_y: float = 1.00
 	var spine_y: float = 1.08
+	var chest_y: float = 1.23
+	var chest_local_y: float = 0.15
 	var shoulder_y: float = 1.54
 	var neck_y: float = 1.61
 	var head_y: float = 1.69
@@ -86,6 +90,8 @@ static func compute_metrics(player: PlayerData) -> RigMetrics:
 
 	m.spine_y = m.hip_y + 0.044 * h
 	m.torso_h = body.torso_length_ratio * h
+	m.chest_local_y = m.torso_h * CHEST_SPLIT_FRAC
+	m.chest_y = m.spine_y + m.chest_local_y
 	m.shoulder_y = m.spine_y + m.torso_h * 0.85
 	m.neck_y = m.spine_y + m.torso_h
 	var neck_h: float = 0.042 * h
@@ -109,29 +115,30 @@ static func compute_metrics(player: PlayerData) -> RigMetrics:
 	m.head_h = 0.246 * head_base_scale
 	m.head_d = 0.224 * head_base_scale
 
-	# Exact 16-joint local & global rest positions matching BodyTypeData.JOINT_NAMES order
+	# Exact 17-joint local & global rest positions matching BodyTypeData.JOINT_NAMES order
 	m.joint_rest_locals = [
 		Vector3(0.0, m.hip_y, 0.0),                            # 0: hips
-		Vector3(0.0, m.spine_y - m.hip_y, 0.0),                # 1: spine
-		Vector3(0.0, m.neck_y - m.spine_y, 0.0),               # 2: neck
-		Vector3(0.0, neck_h, 0.0),                             # 3: head
-		Vector3(-m.shoulder_x, m.shoulder_y - m.spine_y, 0.0), # 4: shoulder_l
-		Vector3(0.0, -m.upper_arm_len, 0.0),                   # 5: elbow_l
-		Vector3(0.0, -m.forearm_len, 0.0),                     # 6: wrist_l
-		Vector3(m.shoulder_x, m.shoulder_y - m.spine_y, 0.0),  # 7: shoulder_r
-		Vector3(0.0, -m.upper_arm_len, 0.0),                   # 8: elbow_r
-		Vector3(0.0, -m.forearm_len, 0.0),                     # 9: wrist_r
-		Vector3(-m.hip_x, -0.018 * m.h_scale, 0.0),            # 10: hip_l
-		Vector3(0.0, -m.thigh_len, 0.0),                       # 11: knee_l
-		Vector3(0.0, -m.shin_len, 0.0),                        # 12: ankle_l
-		Vector3(m.hip_x, -0.018 * m.h_scale, 0.0),             # 13: hip_r
-		Vector3(0.0, -m.thigh_len, 0.0),                       # 14: knee_r
-		Vector3(0.0, -m.shin_len, 0.0),                        # 15: ankle_r
+		Vector3(0.0, m.spine_y - m.hip_y, 0.0),                # 1: spine (waist / lower torso)
+		Vector3(0.0, m.chest_y - m.spine_y, 0.0),              # 2: chest (upper ribcage / shoulders)
+		Vector3(0.0, m.neck_y - m.chest_y, 0.0),               # 3: neck
+		Vector3(0.0, neck_h, 0.0),                             # 4: head
+		Vector3(-m.shoulder_x, m.shoulder_y - m.chest_y, 0.0), # 5: shoulder_l
+		Vector3(0.0, -m.upper_arm_len, 0.0),                   # 6: elbow_l
+		Vector3(0.0, -m.forearm_len, 0.0),                     # 7: wrist_l
+		Vector3(m.shoulder_x, m.shoulder_y - m.chest_y, 0.0),  # 8: shoulder_r
+		Vector3(0.0, -m.upper_arm_len, 0.0),                   # 9: elbow_r
+		Vector3(0.0, -m.forearm_len, 0.0),                     # 10: wrist_r
+		Vector3(-m.hip_x, -0.018 * m.h_scale, 0.0),            # 11: hip_l
+		Vector3(0.0, -m.thigh_len, 0.0),                       # 12: knee_l
+		Vector3(0.0, -m.shin_len, 0.0),                        # 13: ankle_l
+		Vector3(m.hip_x, -0.018 * m.h_scale, 0.0),             # 14: hip_r
+		Vector3(0.0, -m.thigh_len, 0.0),                       # 15: knee_r
+		Vector3(0.0, -m.shin_len, 0.0),                        # 16: ankle_r
 	]
 
 	var parents: PackedInt32Array = get_bone_parents()
-	m.joint_rest_globals.resize(16)
-	for i: int in range(16):
+	m.joint_rest_globals.resize(BodyTypeData.JOINT_COUNT)
+	for i: int in range(BodyTypeData.JOINT_COUNT):
 		var p_idx: int = parents[i]
 		if p_idx < 0:
 			m.joint_rest_globals[i] = m.joint_rest_locals[i]
@@ -145,20 +152,21 @@ static func get_bone_parents() -> PackedInt32Array:
 	return PackedInt32Array([
 		-1, # 0: hips
 		0,  # 1: spine
-		1,  # 2: neck
-		2,  # 3: head
-		1,  # 4: shoulder_l
-		4,  # 5: elbow_l
-		5,  # 6: wrist_l
-		1,  # 7: shoulder_r
-		7,  # 8: elbow_r
-		8,  # 9: wrist_r
-		0,  # 10: hip_l
-		10, # 11: knee_l
-		11, # 12: ankle_l
-		0,  # 13: hip_r
-		13, # 14: knee_r
-		14, # 15: ankle_r
+		1,  # 2: chest
+		2,  # 3: neck
+		3,  # 4: head
+		2,  # 5: shoulder_l
+		5,  # 6: elbow_l
+		6,  # 7: wrist_l
+		2,  # 8: shoulder_r
+		8,  # 9: elbow_r
+		9,  # 10: wrist_r
+		0,  # 11: hip_l
+		11, # 12: knee_l
+		12, # 13: ankle_l
+		0,  # 14: hip_r
+		14, # 15: knee_r
+		15, # 16: ankle_r
 	])
 
 
@@ -239,23 +247,23 @@ static func build_jersey_glyph_mesh(
 
 	var back_name: String = _extract_jersey_last_name(player)
 
-	# Local to Skeleton3D 'spine' bone! Torso extends from y=0 to y=m.torso_h, facing -Z (front) and +Z (back).
+	# Local to Skeleton3D 'chest' bone! Torso spans y=-chest_local_y to y=torso_h-chest_local_y, facing -Z (front) and +Z (back).
 	var slope_rad: float = get_torso_slope_rad(m)
 	var back_basis: Basis = Basis(Vector3.RIGHT, slope_rad)
 	var front_basis: Basis = Basis(Vector3.UP, PI) * Basis(Vector3.RIGHT, slope_rad)
 
 	var front_char_h: float = m.torso_h * 0.30
-	var front_y: float = m.torso_h * FRONT_NUMBER_HEIGHT_FRAC
+	var front_y: float = m.torso_h * FRONT_NUMBER_HEIGHT_FRAC - m.chest_local_y
 	var front_surf_z: float = get_torso_surface_z(m, FRONT_NUMBER_HEIGHT_FRAC)
 	var front_max_w: float = get_torso_flat_width(m, FRONT_NUMBER_HEIGHT_FRAC - 0.15) * 0.78
 
 	var back_num_char_h: float = m.torso_h * 0.31
-	var back_num_y: float = m.torso_h * BACK_NUMBER_HEIGHT_FRAC
+	var back_num_y: float = m.torso_h * BACK_NUMBER_HEIGHT_FRAC - m.chest_local_y
 	var back_num_surf_z: float = get_torso_surface_z(m, BACK_NUMBER_HEIGHT_FRAC)
 	var back_num_max_w: float = get_torso_flat_width(m, BACK_NUMBER_HEIGHT_FRAC - 0.155) * 0.80
 
 	var back_name_char_h: float = m.torso_h * 0.145
-	var back_name_y: float = m.torso_h * BACK_NAME_HEIGHT_FRAC
+	var back_name_y: float = m.torso_h * BACK_NAME_HEIGHT_FRAC - m.chest_local_y
 	var back_name_surf_z: float = get_torso_surface_z(m, BACK_NAME_HEIGHT_FRAC)
 	var back_name_max_w: float = get_torso_flat_width(m, BACK_NAME_HEIGHT_FRAC - 0.0725) * 0.88
 
@@ -325,23 +333,44 @@ static func build_contact_shadow_mesh(radius_x: float = 0.34, radius_z: float = 
 
 func _build_torso_and_jersey(m: RigMetrics, skin_c: Color, primary: Color, trim: Color) -> void:
 	var spine_pos: Vector3 = m.joint_rest_globals[BONE_SPINE]
-	var torso_center: Vector3 = spine_pos + Vector3(0.0, m.torso_h * 0.50, 0.0)
 
-	# 1) Sculpted athletic V-tapered jersey torso (exact linear front/back taper for flush 5x7 glyphs)
+	# 1a) Lower torso / waist segment (BONE_SPINE): 0.00 -> CHEST_SPLIT_FRAC + overlap for gap-free twist
+	var lower_top_f: float = minf(1.0, CHEST_SPLIT_FRAC + 0.04)
+	var lower_h: float = m.torso_h * lower_top_f
+	var lower_center: Vector3 = spine_pos + Vector3(0.0, lower_h * 0.50, 0.0)
+	var lower_top_w: float = lerpf(m.waist_width, m.chest_width, lower_top_f)
+	var lower_top_d: float = m.torso_depth * lerpf(TORSO_WAIST_DEPTH_RATIO, 1.0, lower_top_f)
 	_add_tapered_prism(
 		BONE_SPINE,
-		torso_center,
+		lower_center,
 		Vector2(m.waist_width, m.torso_depth * TORSO_WAIST_DEPTH_RATIO),
-		Vector2(m.chest_width, m.torso_depth),
-		m.torso_h,
+		Vector2(lower_top_w * 0.992, lower_top_d * 0.992),
+		lower_h,
 		primary,
 		0.84,
 		TORSO_BEVEL_RATIO
 	)
 
-	# 2) Natural sloped trapezius & upper-chest skin yoke bridging torso into neck & deltoids
+	# 1b) Upper ribcage / chest segment (BONE_CHEST): CHEST_SPLIT_FRAC - overlap -> 1.00 (exact linear taper for flush 5x7 glyphs!)
+	var upper_bot_f: float = maxf(0.0, CHEST_SPLIT_FRAC - 0.03)
+	var upper_h: float = m.torso_h * (1.0 - upper_bot_f)
+	var upper_center: Vector3 = spine_pos + Vector3(0.0, m.torso_h * upper_bot_f + upper_h * 0.50, 0.0)
+	var upper_bot_w: float = lerpf(m.waist_width, m.chest_width, upper_bot_f)
+	var upper_bot_d: float = m.torso_depth * lerpf(TORSO_WAIST_DEPTH_RATIO, 1.0, upper_bot_f)
 	_add_tapered_prism(
-		BONE_SPINE,
+		BONE_CHEST,
+		upper_center,
+		Vector2(upper_bot_w, upper_bot_d),
+		Vector2(m.chest_width, m.torso_depth),
+		upper_h,
+		primary,
+		0.92,
+		TORSO_BEVEL_RATIO
+	)
+
+	# 2) Natural sloped trapezius & upper-chest skin yoke bridging chest into neck & deltoids
+	_add_tapered_prism(
+		BONE_CHEST,
 		spine_pos + Vector3(0.0, m.torso_h + 0.012 * m.h_scale, 0.004 * m.h_scale),
 		Vector2(m.chest_width * 0.74, m.torso_depth * 0.72),
 		Vector2(m.chest_width * 0.34, m.torso_depth * 0.44),
@@ -359,7 +388,7 @@ func _build_torso_and_jersey(m: RigMetrics, skin_c: Color, primary: Color, trim:
 
 	# Exposed V-neck chest skin triangle nestled inside the collar trim
 	_add_skinned_box(
-		BONE_SPINE,
+		BONE_CHEST,
 		Vector3(0.0, collar_y + 0.006 * m.h_scale, front_top_z - 0.001),
 		Vector3(m.chest_width * 0.24, 0.056 * m.h_scale, 0.018 * m.h_scale),
 		skin_c,
@@ -371,7 +400,7 @@ func _build_torso_and_jersey(m: RigMetrics, skin_c: Color, primary: Color, trim:
 	for side: int in [-1, 1]:
 		var s_f: float = float(side)
 		_add_skinned_box(
-			BONE_SPINE,
+			BONE_CHEST,
 			Vector3(s_f * m.chest_width * 0.095, collar_y - 0.006 * m.h_scale, front_top_z - 0.004),
 			Vector3(m.chest_width * 0.22, 0.022 * m.h_scale, 0.018 * m.h_scale),
 			trim,
@@ -380,7 +409,7 @@ func _build_torso_and_jersey(m: RigMetrics, skin_c: Color, primary: Color, trim:
 		)
 	# Back collar rib
 	_add_skinned_box(
-		BONE_SPINE,
+		BONE_CHEST,
 		Vector3(0.0, spine_pos.y + m.torso_h - 0.008 * m.h_scale, back_top_z - 0.004),
 		Vector3(m.chest_width * 0.34, 0.024 * m.h_scale, 0.022 * m.h_scale),
 		trim,
@@ -388,23 +417,33 @@ func _build_torso_and_jersey(m: RigMetrics, skin_c: Color, primary: Color, trim:
 		0.95
 	)
 
-	# Contoured athletic side-panel inserts, armhole piping & sloped jersey shoulder straps
+	# Contoured athletic side-panel inserts (split across spine/chest), armhole piping & sloped shoulder straps
 	var strap_c: Color = primary.lerp(trim, 0.22)
 	for side: int in [-1, 1]:
 		var s_f: float = float(side)
-		var side_mid_x: float = s_f * (lerpf(m.waist_width, m.chest_width, 0.44) * 0.485)
-		# Tapered side-panel athletic insert (angled with the V-taper)
+		var side_low_x: float = s_f * (lerpf(m.waist_width, m.chest_width, 0.17) * 0.485)
+		var side_up_x: float = s_f * (lerpf(m.waist_width, m.chest_width, 0.56) * 0.485)
+		# Lower waist side-panel insert (BONE_SPINE)
 		_add_skinned_box(
 			BONE_SPINE,
-			spine_pos + Vector3(side_mid_x, m.torso_h * 0.44, 0.0),
-			Vector3(0.028 * m.h_scale, m.torso_h * 0.72, m.torso_depth * 0.34),
+			spine_pos + Vector3(side_low_x, m.torso_h * 0.17, 0.0),
+			Vector3(0.026 * m.h_scale, m.torso_h * 0.22, m.torso_depth * 0.32),
 			trim,
 			Vector3(0.0, 0.0, s_f * -0.115),
 			0.86
 		)
+		# Upper ribcage side-panel insert (BONE_CHEST)
+		_add_skinned_box(
+			BONE_CHEST,
+			spine_pos + Vector3(side_up_x, m.torso_h * 0.56, 0.0),
+			Vector3(0.028 * m.h_scale, m.torso_h * 0.52, m.torso_depth * 0.34),
+			trim,
+			Vector3(0.0, 0.0, s_f * -0.115),
+			0.88
+		)
 		# Armhole contrast binding loop around upper shoulder cut
 		_add_skinned_box(
-			BONE_SPINE,
+			BONE_CHEST,
 			spine_pos + Vector3(s_f * m.chest_width * 0.475, m.torso_h * 0.80, 0.0),
 			Vector3(0.022 * m.h_scale, m.torso_h * 0.26, m.torso_depth * 0.56),
 			trim,
@@ -413,7 +452,7 @@ func _build_torso_and_jersey(m: RigMetrics, skin_c: Color, primary: Color, trim:
 		)
 		# Sloped basketball jersey shoulder strap hugging trapezius smoothly
 		_add_skinned_box(
-			BONE_SPINE,
+			BONE_CHEST,
 			spine_pos + Vector3(s_f * m.chest_width * 0.33, m.torso_h * 0.995, 0.0),
 			Vector3(m.chest_width * 0.25, 0.032 * m.h_scale, m.torso_depth * 0.62),
 			strap_c,
@@ -421,7 +460,7 @@ func _build_torso_and_jersey(m: RigMetrics, skin_c: Color, primary: Color, trim:
 			0.92
 		)
 
-	# Subtle draped jersey lower hem slightly tucking into shorts waistband
+	# Subtle draped jersey lower hem slightly tucking into shorts waistband (BONE_SPINE)
 	_add_tapered_prism(
 		BONE_SPINE,
 		spine_pos + Vector3(0.0, 0.016 * m.h_scale, 0.0),
@@ -955,9 +994,9 @@ func _build_arms(
 		var wr_pos: Vector3 = m.joint_rest_globals[wr_bone]
 		var inward_sign: float = 1.0 if is_left else -1.0
 
-		# 1) Natural sloped deltoid-trapezius bridge on spine + athletic sculpted deltoid cap on shoulder bone
+		# 1) Natural sloped deltoid-trapezius bridge on chest + athletic sculpted deltoid cap on shoulder bone
 		_add_poly_dome(
-			BONE_SPINE,
+			BONE_CHEST,
 			sh_pos + Vector3(inward_sign * arm_r * 0.34, 0.010 * m.h_scale, 0.0),
 			Vector3(arm_r * 0.80, arm_r * 0.72, arm_r * 0.76),
 			skin_c,

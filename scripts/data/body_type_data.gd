@@ -1,15 +1,16 @@
 class_name BodyTypeData
 extends Resource
-## Procedural 16-joint character rig proportions & 10-swatch skin palette.
+## Procedural 17-joint character rig proportions & 10-swatch skin palette.
 
 const BASE_PLAYER_HEIGHT_M: float = 1.90
 const DEFAULT_HEAD_SCALE: float = 1.16
 const WINGSPAN_ARM_SCALE_PER_IN: float = 0.018
-const JOINT_COUNT: int = 16
+const JOINT_COUNT: int = 17
 
 const JOINT_NAMES: PackedStringArray = [
 	"hips",
 	"spine",
+	"chest",
 	"neck",
 	"head",
 	"shoulder_l",
@@ -83,7 +84,7 @@ static func create_preset(build: PlayerData.BodyBuild) -> BodyTypeData:
 			data.torso_depth_scale = 1.18
 			data.limb_thickness_scale = 1.16
 
-	assert(JOINT_NAMES.size() == JOINT_COUNT, "Canonical rig must define exactly 16 named joints")
+	assert(JOINT_NAMES.size() == JOINT_COUNT, "Canonical rig must define exactly 17 named joints")
 	assert(SKIN_SWATCHES.size() == 10, "Skin palette must contain exactly 10 swatches")
 	return data
 

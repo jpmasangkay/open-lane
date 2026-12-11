@@ -4,7 +4,7 @@
 **Renderer:** Compatibility (`gl_compatibility` on desktop and mobile)  
 **Physics Engine:** Jolt Physics (Godot 4.7 default 3D backend)  
 **Language Standard:** Strict-typed GDScript (`debug/gdscript/warnings/untyped_declaration=2`), explicit types on all variables, parameters, return values, typed `Array[T]`, and typed `Dictionary[K, V]`. Zero external addons or plugins.  
-**Asset Policy:** 100% procedural/code-generated (`SurfaceTool`/`ArrayMesh` geometry, custom `.gdshader` materials, procedural UI graphics, 5x7 bitmap glyph quad meshes, synthesized `AudioStreamWAV` audio). Zero imported `.glb`, `.obj`, `.png`, `.jpg`, `.ttf`, `.otf`, `.wav`, `.ogg`, or `.mp3` assets.  
+**Asset Policy:** 100% procedural/code-generated (`SurfaceTool`/`ArrayMesh` geometry, rigs/skeletons, venues, custom `.gdshader` materials, procedural textures, UI graphics, 5x7 bitmap glyph quad meshes, synthesized `AudioStreamWAV` audio). **Animation-Data Exception Only:** Baked `.tres` animation clip resources under `resources/animations/mocap/` retargeted offline from royalty-free commercial mocap sources (kept outside Git in `raw_mocap/`) are permitted. Zero raw `.fbx`, `.glb`, `.obj`, `.png`, `.jpg`, `.ttf`, `.otf`, `.wav`, `.ogg`, or `.mp3` files may exist in tracked `res://` directories.  
 **Narrative Source of Truth:** `docs/open_lane_narrative_bible.pdf` (38 pages; protagonist fixed nickname `"Key"`, hometown West Dayton, Ohio; 6 real USA high schools, 12 real NCAA D1 programs, all 30 real NBA franchises, 40 fictional NPCs, 16 Key Games, 12 Side Quests, 6 Sponsors, 60 Social Posts, 10 Cutscene Shot Lists, 4 Endings).
 
 ---
@@ -20,7 +20,8 @@ open-lane/
 │   └── DESIGN_DOC.md                 # Master technical architecture & phase plan (this document)
 ├── resources/                        # Procedural/authored .tres data packs (populated Phase 1+)
 │   ├── palettes/                     # VenuePaletteData presets (DRIVEWAY..PRO_ARENA)
-│   ├── rigs/                         # BodyTypeData & keyframe animation clip Resources
+│   ├── rigs/                         # BodyTypeData presets
+│   ├── animations/mocap/             # Baked .tres retargeted mocap clips (Animation-Data Exception Only)
 │   ├── teams/                        # 48 TeamData records (6 HS, 12 NCAA, 30 NBA)
 │   ├── players/                      # 40 NPC PlayerData records + MyPLAYER archetype templates
 │   ├── narrative/                    # KeyGameData (KG_01..16), StoryNodeData, ChoiceData, cutscenes
@@ -43,7 +44,7 @@ open-lane/
 │   │   ├── venue_palette_data.gd     # class_name VenuePaletteData
 │   │   └── teammate_grade_config.gd  # class_name TeammateGradeConfig
 │   ├── rendering/                    # Modular venue builder, props, MultiMesh crowd, 5x7 glyph mesh builder
-│   ├── rig/                          # 16-joint procedural rig builder, hair/accessories, keyframe animator
+│   ├── rig/                          # 17-joint procedural rig builder, hair/accessories, hybrid mocap/IK animator
 │   ├── gameplay/                     # Fixed-timestep 3v3 sim, shot solver, AI, camera, touch/gamepad input
 │   ├── career/                       # Calendar, draft stock, Coach Trust, choice evaluator, ending resolver
 │   ├── audio/                        # Procedural AudioStreamWAV synthesizer (blips, SFX, crowd, synth intros)
@@ -98,7 +99,7 @@ The 3D world renders to an offscreen `960x540` `SubViewport` with nearest-neighb
 |  |   ├── Fixture Lights <= 4       (subtle flicker ONLY on DRIVEWAY/PARK)  |  |
 |  |   ├── VenueRoot                 (merged static ArrayMesh zones + props) |  |
 |  |   ├── CrowdMultiMesh            (MultiMeshInstance3D, >=8 bodies x 12)  |  |
-|  |   ├── PlayerRigs (6x)           (16-joint Node3D rigs + 5x7 glyph mesh) |  |
+|  |   ├── PlayerRigs (6x)           (17-joint Node3D rigs + 5x7 glyph mesh) |  |
 |  |   └── BroadcastCamera           (FOV 55 default, ~9m follow, pull-in)   |  |
 |  |                                                                         |  |
 |  |   Surface Materials:                                                    |  |
@@ -167,7 +168,7 @@ All 5 canonical schemas from `docs/open_lane_narrative_bible.pdf` Section 14 are
 3. `KeyGameData` (`scripts/data/key_game_data.gd`) — 13 canonical fields (`key_game_id`, `act_index`, `title`, `opponent_team_id`, `rival_npc_id`, `rule_twist_id`, `win_condition`, `pre_node_id`, `mid_node_id`, `post_node_id`, `choice_ids`, `loss_branch_node_id`, `reward_perk_id`).
 4. `StoryNodeData` (`scripts/data/story_node_data.gd`) — 8 canonical fields (`node_id`, `cutscene_shot_id`, `speaker_id`, `line_text`, `gesture_anim`, `next_node_id`, `choice_ids`, `post_feed_id`) with strict `<= 18`-word enforcement and `{ROLE_NOUN}` / `{SIGNATURE_TAG}` / `[LAST_NAME]` token expansion.
 5. `ChoiceData` (`scripts/data/choice_data.gd`) — 10 canonical fields (`choice_id`, `label_text`, `draft_stock_delta`, `chemistry_delta`, `sponsor_rep_delta`, `coach_trust_delta`, `npc_rel_deltas`, `set_flags`, `target_node_id`, `triggered_post_id`) with strict `<= 8`-word phone-safe button enforcement.
-6. `BodyTypeData` (`scripts/data/body_type_data.gd`) — 16-joint rig proportion template (`SLIM`, `AVG`, `HEAVY`), `1.16x` athletic head scale, wingspan arm-scaling helper, and 10-swatch skin palette (`S1`–`S10`).
+6. `BodyTypeData` (`scripts/data/body_type_data.gd`) — 17-joint rig proportion template (`SLIM`, `AVG`, `HEAVY`), `1.16x` athletic head scale, wingspan arm-scaling helper, and 10-swatch skin palette (`S1`–`S10`).
 7. `VenuePaletteData` (`scripts/data/venue_palette_data.gd`) — Exact 6-slot color arrays for `DRIVEWAY`, `PARK`, `SCHOOL_GYM`, `COLLEGE_ARENA`, and `PRO_ARENA`, team slot-`[4]` override helper, and light/flicker invariants.
 8. `TeammateGradeConfig` (`scripts/data/teammate_grade_config.gd`) — Configurable weighted grade formula, minute normalization, `A+`–`F` bands, Skill Point table (`3` down to `0`), and Coach Trust role tier bands.
 

@@ -243,7 +243,7 @@ func cycle_wingspan_compare() -> String:
 
 func get_lab_clip_ids() -> Array[StringName]:
 	var clips: Array[StringName] = ProceduralAnimator.get_all_clip_ids()
-	for ext_id: StringName in [&"builder_idle", &"def_slide_l", &"def_slide_r"]:
+	for ext_id: StringName in [&"jump_shot_3pt", &"builder_idle", &"def_slide_l", &"def_slide_r"]:
 		if not clips.has(ext_id):
 			clips.append(ext_id)
 	return clips
@@ -373,6 +373,11 @@ func get_all_rigs() -> Array[PlayerRig]:
 func get_hero_animator() -> ProceduralAnimator:
 	_ensure_initialized()
 	return _animators[0]
+
+
+func get_all_animators() -> Array[ProceduralAnimator]:
+	_ensure_initialized()
+	return _animators
 
 
 func get_ball_rig() -> BallRig:
@@ -650,13 +655,16 @@ func _layout_players_for_mode() -> void:
 			PI - 0.18, # 4: Andre facing offense
 			PI + 0.42, # 5: Soren facing Jalen
 		])
+		var hero_6p_clip: StringName = get_current_clip_id()
+		if hero_6p_clip == &"idle":
+			hero_6p_clip = &"dribble_r"
 		var clips: Array[StringName] = [
-			get_current_clip_id(),
+			hero_6p_clip,
 			&"idle",
 			&"idle",
-			&"steal",
+			&"def_slide_l",
 			&"block",
-			&"idle",
+			&"def_slide_r",
 		]
 		for i: int in range(6):
 			var rig: PlayerRig = _rigs[i]

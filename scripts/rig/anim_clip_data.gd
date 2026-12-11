@@ -16,7 +16,16 @@ const BODY_MASK_UPPER: int = 2
 @export var reference_speed_mps: float = 0.0
 @export var kinematic_lag_scale: float = 1.0
 @export var gaze_weight: float = 0.75
+@export var is_airborne: bool = false
+@export var takeoff_time_sec: float = -1.0
+@export var landing_time_sec: float = -1.0
+@export var dribble_push_phase: float = 0.50
+@export var mocap_data: MocapClipData = null
 @export var keyframes: Array[AnimKeyframeData] = []
+
+
+func is_mocap_backed() -> bool:
+	return mocap_data != null
 
 
 func validate() -> PackedStringArray:
@@ -33,6 +42,11 @@ func validate() -> PackedStringArray:
 		errors.append("kinematic_lag_scale %.2f out of bounds [0, 2]" % kinematic_lag_scale)
 	if gaze_weight < 0.0 or gaze_weight > 1.0:
 		errors.append("gaze_weight %.2f out of bounds [0, 1]" % gaze_weight)
+	if mocap_data != null:
+		var m_errs: PackedStringArray = mocap_data.validate()
+		for me: String in m_errs:
+			errors.append("mocap_data: %s" % me)
+		return errors
 	if keyframes.size() < 2 or keyframes.size() > MAX_KEYFRAMES:
 		errors.append("keyframes count %d out of bounds [2, %d]" % [keyframes.size(), MAX_KEYFRAMES])
 	for i: int in range(1, keyframes.size()):

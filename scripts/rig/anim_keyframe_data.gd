@@ -1,6 +1,6 @@
 class_name AnimKeyframeData
 extends Resource
-## Strict-typed keyframe pose for the 16-joint procedural character rig.
+## Strict-typed keyframe pose for the 17-joint procedural character rig.
 ## Stores hips translation offset, squash/stretch scales, sparse joint Euler rotations (deg),
 ## and per-keyframe sports timing curve profile governing arrival into this keyframe.
 

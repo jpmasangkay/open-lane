@@ -1,6 +1,6 @@
 class_name ProceduralAnimator
 extends Node
-## Procedural NBA Street / BallSZN athletic animation engine for PlayerRig (16 named Node3D joints).
+## Procedural + Hybrid Mocap athletic animation engine for PlayerRig (17 named Node3D joints).
 ## Phase 2C.6 Fluidity & Biomechanics Architecture:
 ## - Strictly locks all 16 joint & Skeleton3D bone scales to Vector3.ONE (zero rubber stretching!).
 ## - Responsive second-order spring-damper dynamics (SpringSolver f/zeta/r) + trimmed distal
@@ -16,8 +16,27 @@ const MIN_SMOOTH_BLEND_SEC: float = 0.12
 const MAX_SMOOTH_BLEND_SEC: float = 0.22
 const MAX_DELTA_SEC: float = 0.05
 const JUMP_SHOT_APEX_SEC: float = 0.55
+const GRAVITY_MPS2: float = 9.81
+const LANDING_ABSORB_DURATION_SEC: float = 0.16
 const DEG_TO_RAD: float = PI / 180.0
 const RAD_TO_DEG: float = 180.0 / PI
+const MOCAP_DIR_RES: String = "res://resources/animations/mocap"
+
+const MOCAP_CLIP_IDS: Array[StringName] = [
+	&"idle",
+	&"dribble_r",
+	&"dribble_l",
+	&"crossover",
+	&"pass",
+	&"jump_shot",
+	&"jump_shot_3pt",
+	&"layup",
+	&"dunk",
+	&"block",
+	&"celebrate",
+	&"def_slide_l",
+	&"def_slide_r",
+]
 
 const LOCO_IDLE_THRESHOLD_MPS: float = 0.18
 const LOCO_JOG_FULL_MPS: float = 1.90
@@ -29,47 +48,48 @@ const LOCO_DEF_SLIDE_REF_MPS: float = 2.60
 const LOCO_MAX_BANK_ROLL_DEG: float = 10.0
 const LOCO_MAX_BANK_PITCH_DEG: float = 8.5
 
-## Canonical 16-joint lower-body mask (1 = Lower-Body: hips + legs, 0 = Upper-Body: spine + head + arms).
+## Canonical 17-joint lower-body mask (1 = Lower-Body: hips + legs, 0 = Upper-Body: spine + chest + head + arms).
 const LOWER_BODY_MASK: PackedByteArray = [
 	1, # 0: hips
 	0, # 1: spine
-	0, # 2: neck
-	0, # 3: head
-	0, # 4: shoulder_l
-	0, # 5: elbow_l
-	0, # 6: wrist_l
-	0, # 7: shoulder_r
-	0, # 8: elbow_r
-	0, # 9: wrist_r
-	1, # 10: hip_l
-	1, # 11: knee_l
-	1, # 12: ankle_l
-	1, # 13: hip_r
-	1, # 14: knee_r
-	1, # 15: ankle_r
+	0, # 2: chest
+	0, # 3: neck
+	0, # 4: head
+	0, # 5: shoulder_l
+	0, # 6: elbow_l
+	0, # 7: wrist_l
+	0, # 8: shoulder_r
+	0, # 9: elbow_r
+	0, # 10: wrist_r
+	1, # 11: hip_l
+	1, # 12: knee_l
+	1, # 13: ankle_l
+	1, # 14: hip_r
+	1, # 15: knee_r
+	1, # 16: ankle_r
 ]
 
 ## Trimmed distal kinematic chain phase lag (seconds) per joint:
 ## Ground-force initiators (hips + legs) fire first (0ms), propagating crisply up through
-## spine (16ms), neck/head (24-28ms), shoulders (28ms), elbows (36ms), and wrists (44ms) so
-## snaps fire right ON bounce push and 0.550s shot release without sluggish 70-100ms drift.
+## spine (12ms), chest (20ms), neck/head (26-30ms), shoulders (28ms), elbows (36ms), and wrists (44ms).
 const KINEMATIC_LAG_SEC: PackedFloat32Array = [
 	0.000, # 0: hips
-	0.016, # 1: spine
-	0.024, # 2: neck
-	0.028, # 3: head
-	0.028, # 4: shoulder_l
-	0.036, # 5: elbow_l
-	0.044, # 6: wrist_l
-	0.028, # 7: shoulder_r
-	0.036, # 8: elbow_r
-	0.044, # 9: wrist_r
-	0.000, # 10: hip_l
-	0.000, # 11: knee_l
-	0.000, # 12: ankle_l
-	0.000, # 13: hip_r
-	0.000, # 14: knee_r
-	0.000, # 15: ankle_r
+	0.012, # 1: spine
+	0.020, # 2: chest
+	0.026, # 3: neck
+	0.030, # 4: head
+	0.028, # 5: shoulder_l
+	0.036, # 6: elbow_l
+	0.044, # 7: wrist_l
+	0.028, # 8: shoulder_r
+	0.036, # 9: elbow_r
+	0.044, # 10: wrist_r
+	0.000, # 11: hip_l
+	0.000, # 12: knee_l
+	0.000, # 13: ankle_l
+	0.000, # 14: hip_r
+	0.000, # 15: knee_r
+	0.000, # 16: ankle_r
 ]
 
 const CANONICAL_CLIP_IDS: Array[StringName] = [
@@ -154,6 +174,7 @@ var _loco_slide_dir: int = 0 # -1 = left, +1 = right
 var _spring_hips_pos: SpringSolver = null
 var _spring_hips_rot: SpringSolver = null
 var _spring_spine_rot: SpringSolver = null
+var _spring_chest_rot: SpringSolver = null
 var _spring_sh_l: SpringSolver = null
 var _spring_sh_r: SpringSolver = null
 var _spring_el_l: SpringSolver = null
@@ -173,7 +194,18 @@ var _loco_eulers_b: PackedVector3Array = PackedVector3Array()
 var _upper_prev_eulers: PackedVector3Array = PackedVector3Array()
 var _upper_eulers: PackedVector3Array = PackedVector3Array()
 var _curr_eulers: PackedVector3Array = PackedVector3Array()
+var _prev_quats: Array[Quaternion] = []
+var _base_quats: Array[Quaternion] = []
+var _loco_quats_a: Array[Quaternion] = []
+var _loco_quats_b: Array[Quaternion] = []
+var _upper_prev_quats: Array[Quaternion] = []
+var _upper_quats: Array[Quaternion] = []
 var _curr_rotations: Array[Quaternion] = []
+var _scratch_plants_a: PackedFloat32Array = PackedFloat32Array()
+var _scratch_plants_b: PackedFloat32Array = PackedFloat32Array()
+var _scratch_plants_upper: PackedFloat32Array = PackedFloat32Array()
+var _prev_foot_plants: PackedFloat32Array = PackedFloat32Array()
+var _curr_foot_plants: PackedFloat32Array = PackedFloat32Array()
 var _scratch_scales_a: PackedVector3Array = PackedVector3Array() # [hips_off, ONE, ONE, ONE]
 var _scratch_scales_b: PackedVector3Array = PackedVector3Array()
 var _scratch_scales_upper: PackedVector3Array = PackedVector3Array()
@@ -526,6 +558,12 @@ func _ensure_buffers() -> void:
 	_upper_prev_eulers.resize(PlayerRig.JOINT_COUNT)
 	_upper_eulers.resize(PlayerRig.JOINT_COUNT)
 	_curr_eulers.resize(PlayerRig.JOINT_COUNT)
+	_prev_quats.resize(PlayerRig.JOINT_COUNT)
+	_base_quats.resize(PlayerRig.JOINT_COUNT)
+	_loco_quats_a.resize(PlayerRig.JOINT_COUNT)
+	_loco_quats_b.resize(PlayerRig.JOINT_COUNT)
+	_upper_prev_quats.resize(PlayerRig.JOINT_COUNT)
+	_upper_quats.resize(PlayerRig.JOINT_COUNT)
 	_curr_rotations.resize(PlayerRig.JOINT_COUNT)
 	for i: int in range(PlayerRig.JOINT_COUNT):
 		_prev_eulers[i] = Vector3.ZERO
@@ -535,7 +573,24 @@ func _ensure_buffers() -> void:
 		_upper_prev_eulers[i] = Vector3.ZERO
 		_upper_eulers[i] = Vector3.ZERO
 		_curr_eulers[i] = Vector3.ZERO
+		_prev_quats[i] = Quaternion.IDENTITY
+		_base_quats[i] = Quaternion.IDENTITY
+		_loco_quats_a[i] = Quaternion.IDENTITY
+		_loco_quats_b[i] = Quaternion.IDENTITY
+		_upper_prev_quats[i] = Quaternion.IDENTITY
+		_upper_quats[i] = Quaternion.IDENTITY
 		_curr_rotations[i] = Quaternion.IDENTITY
+	_scratch_plants_a.resize(2)
+	_scratch_plants_b.resize(2)
+	_scratch_plants_upper.resize(2)
+	_prev_foot_plants.resize(2)
+	_curr_foot_plants.resize(2)
+	for k: int in range(2):
+		_scratch_plants_a[k] = 1.0
+		_scratch_plants_b[k] = 1.0
+		_scratch_plants_upper[k] = 1.0
+		_prev_foot_plants[k] = 1.0
+		_curr_foot_plants[k] = 1.0
 	_scratch_scales_a.resize(4)
 	_scratch_scales_b.resize(4)
 	_scratch_scales_upper.resize(4)
@@ -543,7 +598,8 @@ func _ensure_buffers() -> void:
 	# Punchy, responsive athletic second-order springs (zero low-pass damping of fast swings!)
 	_spring_hips_pos = SpringSolver.new(7.2, 0.68, 1.35)
 	_spring_hips_rot = SpringSolver.new(7.4, 0.72, 0.90)
-	_spring_spine_rot = SpringSolver.new(6.6, 0.66, 0.85)
+	_spring_spine_rot = SpringSolver.new(6.8, 0.68, 0.85)
+	_spring_chest_rot = SpringSolver.new(6.4, 0.64, 0.90)
 	_spring_sh_l = SpringSolver.new(7.4, 0.65, 0.90)
 	_spring_sh_r = SpringSolver.new(7.4, 0.65, 0.90)
 	_spring_el_l = SpringSolver.new(8.5, 0.60, 1.05)
@@ -552,21 +608,23 @@ func _ensure_buffers() -> void:
 	_spring_wr_r = SpringSolver.new(10.5, 0.52, 1.25)
 	_spring_gaze = SpringSolver.new(4.8, 0.88, 0.35)
 
-	assert(LOWER_BODY_MASK.size() == PlayerRig.JOINT_COUNT, "LOWER_BODY_MASK must cover all 16 joints")
-	assert(KINEMATIC_LAG_SEC.size() == PlayerRig.JOINT_COUNT, "KINEMATIC_LAG_SEC must cover all 16 joints")
+	assert(LOWER_BODY_MASK.size() == PlayerRig.JOINT_COUNT, "LOWER_BODY_MASK must cover all 17 joints")
+	assert(KINEMATIC_LAG_SEC.size() == PlayerRig.JOINT_COUNT, "KINEMATIC_LAG_SEC must cover all 17 joints")
 
 
-func _reset_springs_to_current(hips_off: Vector3) -> void:
+func _reset_springs_to_current(hips_off: Vector3, reset_gaze: bool = true) -> void:
 	_spring_hips_pos.reset_vec3(hips_off)
 	_spring_hips_rot.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_HIPS])
 	_spring_spine_rot.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SPINE])
+	_spring_chest_rot.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_CHEST])
 	_spring_sh_l.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_L])
 	_spring_sh_r.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_R])
 	_spring_el_l.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_L])
 	_spring_el_r.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_R])
 	_spring_wr_l.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_WRIST_L])
 	_spring_wr_r.reset_vec3(_curr_eulers[CharacterMeshBuilder.BONE_WRIST_R])
-	_spring_gaze.reset_vec3(Vector3.ZERO)
+	if reset_gaze:
+		_spring_gaze.reset_vec3(Vector3.ZERO)
 
 
 func _capture_current_pose() -> void:
@@ -574,6 +632,9 @@ func _capture_current_pose() -> void:
 		return
 	for i: int in range(PlayerRig.JOINT_COUNT):
 		_prev_eulers[i] = _curr_eulers[i]
+		_prev_quats[i] = _curr_rotations[i]
+	_prev_foot_plants[0] = _curr_foot_plants[0]
+	_prev_foot_plants[1] = _curr_foot_plants[1]
 	var hips: Node3D = _rig.get_joint_by_index(CharacterMeshBuilder.BONE_HIPS)
 	_prev_hips_offset = hips.position - _rig.get_joint_rest_position(CharacterMeshBuilder.BONE_HIPS)
 
@@ -583,6 +644,7 @@ func _capture_current_upper_pose() -> void:
 		return
 	for i: int in range(PlayerRig.JOINT_COUNT):
 		_upper_prev_eulers[i] = _curr_eulers[i]
+		_upper_prev_quats[i] = _curr_rotations[i]
 
 
 func _update_locomotion_state(dt: float) -> void:
@@ -676,9 +738,22 @@ func _sample_joint_euler_at_time(
 	var span: float = maxf(kf_b.time_sec - kf_a.time_sec, 0.0001)
 	var raw_u: float = clampf((sample_t - kf_a.time_sec) / span, 0.0, 1.0)
 	var curve_u: float = AnimKeyframeData.evaluate_ease(kf_b.ease_profile, raw_u)
-	var deg_a: Vector3 = kf_a.joint_rotations_deg.get(j_name, Vector3.ZERO)
-	var deg_b: Vector3 = kf_b.joint_rotations_deg.get(j_name, Vector3.ZERO)
+	var deg_a: Vector3 = _get_kf_joint_deg(kf_a, j_name)
+	var deg_b: Vector3 = _get_kf_joint_deg(kf_b, j_name)
 	return deg_a + (deg_b - deg_a) * curve_u
+
+
+static func _get_kf_joint_deg(kf: AnimKeyframeData, j_name: StringName) -> Vector3:
+	# Distribute legacy single-spine procedural poses naturally across spine (50%) + chest (50%)
+	if j_name == &"spine":
+		if kf.joint_rotations_deg.has(&"chest"):
+			return kf.joint_rotations_deg.get(&"spine", Vector3.ZERO)
+		return kf.joint_rotations_deg.get(&"spine", Vector3.ZERO) * 0.50
+	if j_name == &"chest":
+		if kf.joint_rotations_deg.has(&"chest"):
+			return kf.joint_rotations_deg[&"chest"]
+		return kf.joint_rotations_deg.get(&"spine", Vector3.ZERO) * 0.50
+	return kf.joint_rotations_deg.get(j_name, Vector3.ZERO)
 
 
 func _sample_clip_eulers_into(
@@ -729,43 +804,150 @@ func _sample_clip_eulers_into(
 		var j_name: StringName = StringName(BodyTypeData.JOINT_NAMES[i])
 		var lag_sec: float = KINEMATIC_LAG_SEC[i] * lag_scale
 		if lag_sec <= 0.0001:
-			var deg_a: Vector3 = kf_a.joint_rotations_deg.get(j_name, Vector3.ZERO)
-			var deg_b: Vector3 = kf_b.joint_rotations_deg.get(j_name, Vector3.ZERO)
+			var deg_a: Vector3 = _get_kf_joint_deg(kf_a, j_name)
+			var deg_b: Vector3 = _get_kf_joint_deg(kf_b, j_name)
 			out_eulers[i] = deg_a + (deg_b - deg_a) * curve_u
 		else:
 			var j_time: float = fposmod(time_sec - lag_sec, dur) if wraps else clampf(time_sec - lag_sec, 0.0, dur)
 			out_eulers[i] = _sample_joint_euler_at_time(kfs, kf_count, j_name, j_time)
 
 
-func _evaluate_locomotion_base(h_scale_factor: float) -> void:
+static func evaluate_ballistic_jump_y(
+	time_sec: float,
+	takeoff_sec: float,
+	landing_sec: float
+) -> float:
+	## True Newtonian ballistic flight arc y(t) = v0*t - 0.5*9.81*t^2 anchored to takeoff & landing.
+	## Eliminates mid-air hover: exact apex fires at midpoint (takeoff + landing) * 0.5.
+	var flight_t: float = landing_sec - takeoff_sec
+	if flight_t <= 0.01 or time_sec < takeoff_sec or time_sec > landing_sec:
+		return 0.0
+	var tau: float = time_sec - takeoff_sec
+	var v0: float = 0.5 * GRAVITY_MPS2 * flight_t
+	return maxf(0.0, v0 * tau - 0.5 * GRAVITY_MPS2 * tau * tau)
+
+
+static func evaluate_landing_absorption_y(
+	time_sec: float,
+	landing_sec: float,
+	h_scale: float = 1.0
+) -> float:
+	## Cushioned touchdown hip dip absorbed into knee flexion via 2-bone leg IK.
+	if time_sec < landing_sec or time_sec > landing_sec + LANDING_ABSORB_DURATION_SEC:
+		return 0.0
+	var u: float = clampf((time_sec - landing_sec) / LANDING_ABSORB_DURATION_SEC, 0.0, 1.0)
+	return -0.055 * h_scale * sin(u * PI) * exp(-1.6 * u)
+
+
+static func _slerp_shortest(qa: Quaternion, qb: Quaternion, weight: float) -> Quaternion:
+	var target_q: Quaternion = -qb if qa.dot(qb) < 0.0 else qb
+	return qa.slerp(target_q, weight).normalized()
+
+
+func _sample_clip_quats_into(
+	clip: AnimClipData,
+	time_sec: float,
+	h_scale_factor: float,
+	out_quats: Array[Quaternion],
+	out_plants: PackedFloat32Array,
+	out_eulers_scratch: PackedVector3Array,
+	out_scales_scratch: PackedVector3Array
+) -> Vector3:
+	var dur: float = maxf(clip.duration_sec, 0.01)
+	var t_eval: float = fposmod(time_sec, dur) if clip.looping else clampf(time_sec, 0.0, dur)
+	var hips_off: Vector3 = Vector3.ZERO
+
+	if clip.is_mocap_backed():
+		hips_off = clip.mocap_data.sample_into(t_eval, h_scale_factor, out_quats, out_plants)
+	else:
+		_sample_clip_eulers_into(clip, t_eval, h_scale_factor, out_eulers_scratch, out_scales_scratch)
+		hips_off = out_scales_scratch[0]
+		for i: int in range(PlayerRig.JOINT_COUNT):
+			out_quats[i] = Quaternion.from_euler(out_eulers_scratch[i] * DEG_TO_RAD).normalized()
+		var gw: float = 1.0 - _smoothstep(0.015 * h_scale_factor, 0.085 * h_scale_factor, hips_off.y)
+		out_plants[0] = gw
+		out_plants[1] = gw
+
+	# Layer exact ballistic gravity (g = 9.81 m/s^2) + knee-flex landing absorption on airborne clips
+	if clip.is_airborne and clip.takeoff_time_sec >= 0.0 and clip.landing_time_sec > clip.takeoff_time_sec:
+		var t_off: float = clip.takeoff_time_sec
+		var t_land: float = clip.landing_time_sec
+		if t_eval >= t_off and t_eval <= t_land:
+			var flight_t: float = t_land - t_off
+			var tau: float = t_eval - t_off
+			var y_parab: float = evaluate_ballistic_jump_y(t_eval, t_off, t_land)
+			# C0-smooth 0.055s takeoff/landing edge blend leaving core flight & apex 100% pure parabola!
+			var edge_w: float = maxf(
+				1.0 - _smoothstep(0.0, 0.055, tau),
+				_smoothstep(maxf(0.0, flight_t - 0.055), flight_t, tau)
+			)
+			hips_off.y = hips_off.y * edge_w + y_parab
+			out_plants[0] = 0.0
+			out_plants[1] = 0.0
+		elif t_eval > t_land and t_eval <= t_land + LANDING_ABSORB_DURATION_SEC:
+			var absorb_y: float = evaluate_landing_absorption_y(t_eval, t_land, h_scale_factor)
+			hips_off.y += absorb_y
+			var land_u: float = clampf((t_eval - t_land) / LANDING_ABSORB_DURATION_SEC, 0.0, 1.0)
+			var plant_boost: float = 1.0 - land_u * 0.25
+			out_plants[0] = maxf(out_plants[0], plant_boost)
+			out_plants[1] = maxf(out_plants[1], plant_boost)
+
+	return hips_off
+
+
+func _evaluate_locomotion_base(h_scale_factor: float) -> Vector3:
 	var idle_clip: AnimClipData = get_clip(&"idle")
 	var idle_t: float = fposmod(_current_time_sec, maxf(idle_clip.duration_sec, 0.1))
-	_sample_clip_eulers_into(idle_clip, idle_t, h_scale_factor, _base_eulers, _scratch_scales_a)
+	var hips_off: Vector3 = _sample_clip_quats_into(
+		idle_clip, idle_t, h_scale_factor, _base_quats, _scratch_plants_a, _base_eulers, _scratch_scales_a
+	)
 
 	if _loco_slide_blend > 0.005:
 		var slide_id: StringName = &"def_slide_l" if _loco_slide_dir < 0 else &"def_slide_r"
 		var slide_clip: AnimClipData = get_clip(slide_id)
-		_sample_clip_eulers_into(slide_clip, _loco_phase * slide_clip.duration_sec, h_scale_factor, _loco_eulers_a, _scratch_scales_b)
+		var slide_hips: Vector3 = _sample_clip_quats_into(
+			slide_clip, _loco_phase * slide_clip.duration_sec, h_scale_factor,
+			_loco_quats_a, _scratch_plants_b, _loco_eulers_a, _scratch_scales_b
+		)
 		for i: int in range(PlayerRig.JOINT_COUNT):
-			_base_eulers[i] = _base_eulers[i].lerp(_loco_eulers_a[i], _loco_slide_blend)
-		_scratch_scales_a[0] = _scratch_scales_a[0].lerp(_scratch_scales_b[0], _loco_slide_blend)
+			_base_quats[i] = _slerp_shortest(_base_quats[i], _loco_quats_a[i], _loco_slide_blend)
+		hips_off = hips_off.lerp(slide_hips, _loco_slide_blend)
+		_scratch_plants_a[0] = lerpf(_scratch_plants_a[0], _scratch_plants_b[0], _loco_slide_blend)
+		_scratch_plants_a[1] = lerpf(_scratch_plants_a[1], _scratch_plants_b[1], _loco_slide_blend)
 	elif _loco_jog_blend > 0.005:
 		var jog_clip: AnimClipData = get_clip(&"jog")
-		_sample_clip_eulers_into(jog_clip, _loco_phase * jog_clip.duration_sec, h_scale_factor, _loco_eulers_a, _scratch_scales_b)
+		var loco_hips: Vector3 = _sample_clip_quats_into(
+			jog_clip, _loco_phase * jog_clip.duration_sec, h_scale_factor,
+			_loco_quats_a, _scratch_plants_b, _loco_eulers_a, _scratch_scales_b
+		)
 		if _loco_sprint_blend > 0.005:
 			var spr_clip: AnimClipData = get_clip(&"sprint")
-			var tmp_hips_off: Vector3 = _scratch_scales_b[0]
-			_sample_clip_eulers_into(spr_clip, _loco_phase * spr_clip.duration_sec, h_scale_factor, _loco_eulers_b, _scratch_scales_b)
+			var p_jog_l: float = _scratch_plants_b[0]
+			var p_jog_r: float = _scratch_plants_b[1]
+			var spr_hips: Vector3 = _sample_clip_quats_into(
+				spr_clip, _loco_phase * spr_clip.duration_sec, h_scale_factor,
+				_loco_quats_b, _scratch_plants_b, _loco_eulers_b, _scratch_scales_b
+			)
 			for i: int in range(PlayerRig.JOINT_COUNT):
-				_loco_eulers_a[i] = _loco_eulers_a[i].lerp(_loco_eulers_b[i], _loco_sprint_blend)
-			_scratch_scales_b[0] = tmp_hips_off.lerp(_scratch_scales_b[0], _loco_sprint_blend)
+				_loco_quats_a[i] = _slerp_shortest(_loco_quats_a[i], _loco_quats_b[i], _loco_sprint_blend)
+			loco_hips = loco_hips.lerp(spr_hips, _loco_sprint_blend)
+			_scratch_plants_b[0] = lerpf(p_jog_l, _scratch_plants_b[0], _loco_sprint_blend)
+			_scratch_plants_b[1] = lerpf(p_jog_r, _scratch_plants_b[1], _loco_sprint_blend)
 		for i: int in range(PlayerRig.JOINT_COUNT):
-			_base_eulers[i] = _base_eulers[i].lerp(_loco_eulers_a[i], _loco_jog_blend)
-		_scratch_scales_a[0] = _scratch_scales_a[0].lerp(_scratch_scales_b[0], _loco_jog_blend)
+			_base_quats[i] = _slerp_shortest(_base_quats[i], _loco_quats_a[i], _loco_jog_blend)
+		hips_off = hips_off.lerp(loco_hips, _loco_jog_blend)
+		_scratch_plants_a[0] = lerpf(_scratch_plants_a[0], _scratch_plants_b[0], _loco_jog_blend)
+		_scratch_plants_a[1] = lerpf(_scratch_plants_a[1], _scratch_plants_b[1], _loco_jog_blend)
 
 	if absf(_loco_bank_roll_deg) > 0.05 or absf(_loco_bank_pitch_deg) > 0.05:
-		_base_eulers[CharacterMeshBuilder.BONE_HIPS] += Vector3(0.0, 0.0, _loco_bank_roll_deg * 0.55)
-		_base_eulers[CharacterMeshBuilder.BONE_SPINE] += Vector3(_loco_bank_pitch_deg, 0.0, _loco_bank_roll_deg * 0.70)
+		var q_h_bank: Quaternion = Quaternion.from_euler(Vector3(0.0, 0.0, _loco_bank_roll_deg * 0.55) * DEG_TO_RAD)
+		var q_s_bank: Quaternion = Quaternion.from_euler(Vector3(_loco_bank_pitch_deg * 0.45, 0.0, _loco_bank_roll_deg * 0.35) * DEG_TO_RAD)
+		var q_c_bank: Quaternion = Quaternion.from_euler(Vector3(_loco_bank_pitch_deg * 0.55, 0.0, _loco_bank_roll_deg * 0.35) * DEG_TO_RAD)
+		_base_quats[CharacterMeshBuilder.BONE_HIPS] = (_base_quats[CharacterMeshBuilder.BONE_HIPS] * q_h_bank).normalized()
+		_base_quats[CharacterMeshBuilder.BONE_SPINE] = (_base_quats[CharacterMeshBuilder.BONE_SPINE] * q_s_bank).normalized()
+		_base_quats[CharacterMeshBuilder.BONE_CHEST] = (_base_quats[CharacterMeshBuilder.BONE_CHEST] * q_c_bank).normalized()
+
+	return hips_off
 
 
 func _evaluate_and_apply(dt: float, run_dynamics: bool) -> void:
@@ -777,118 +959,165 @@ func _evaluate_and_apply(dt: float, run_dynamics: bool) -> void:
 	var m: CharacterMeshBuilder.RigMetrics = _rig.get_metrics()
 	var h_scale_factor: float = m.h_scale
 
-	# 1) Evaluate Base / Lower-Body Pose
+	# 1) Evaluate Base / Lower-Body Pose in Quaternion Space (supports mocap + procedural seamlessly)
+	var target_hips_off: Vector3 = Vector3.ZERO
+	var base_is_mocap: bool = false
+	var base_in_flight: bool = false
+	var active_base_clip: AnimClipData = _current_clip
 	if _locomotion_active:
-		_evaluate_locomotion_base(h_scale_factor)
+		target_hips_off = _evaluate_locomotion_base(h_scale_factor)
+		active_base_clip = get_clip(_loco_active_clip_id)
+		base_is_mocap = (
+			(active_base_clip != null and active_base_clip.is_mocap_backed())
+			or (_loco_slide_blend > 0.05)
+			or (_loco_jog_blend < 0.95)
+		)
 	else:
-		_sample_clip_eulers_into(_current_clip, _current_time_sec, h_scale_factor, _base_eulers, _scratch_scales_a)
+		target_hips_off = _sample_clip_quats_into(
+			_current_clip, _current_time_sec, h_scale_factor,
+			_base_quats, _scratch_plants_a, _base_eulers, _scratch_scales_a
+		)
+		base_is_mocap = _current_clip.is_mocap_backed()
+		if _current_clip.is_airborne and _current_clip.takeoff_time_sec >= 0.0 and _current_clip.landing_time_sec > _current_clip.takeoff_time_sec:
+			var d_c: float = maxf(_current_clip.duration_sec, 0.01)
+			var t_c: float = fposmod(_current_time_sec, d_c) if _current_clip.looping else clampf(_current_time_sec, 0.0, d_c)
+			base_in_flight = t_c >= _current_clip.takeoff_time_sec and t_c <= _current_clip.landing_time_sec
 
-	var target_hips_off: Vector3 = _scratch_scales_a[0]
 	var blend_w: float = clampf(_blend_elapsed_sec / maxf(_blend_duration_sec, 0.0001), 0.0, 1.0)
 	var smooth_blend: float = blend_w * blend_w * (3.0 - 2.0 * blend_w)
 
 	for i: int in range(PlayerRig.JOINT_COUNT):
-		var e_eval: Vector3 = _base_eulers[i]
+		var q_eval: Quaternion = _base_quats[i]
 		if smooth_blend < 0.999:
-			e_eval = _prev_eulers[i].lerp(e_eval, smooth_blend)
-		_curr_eulers[i] = e_eval
+			q_eval = _slerp_shortest(_prev_quats[i], q_eval, smooth_blend)
+		_curr_rotations[i] = q_eval
 
 	var final_hips_off: Vector3 = _prev_hips_offset.lerp(target_hips_off, smooth_blend) if smooth_blend < 0.999 else target_hips_off
+	_curr_foot_plants[0] = lerpf(_prev_foot_plants[0], _scratch_plants_a[0], smooth_blend) if smooth_blend < 0.999 else _scratch_plants_a[0]
+	_curr_foot_plants[1] = lerpf(_prev_foot_plants[1], _scratch_plants_a[1], smooth_blend) if smooth_blend < 0.999 else _scratch_plants_a[1]
 
-	# 2) Composite Independent Upper-Body Layer onto upper 9 joints (spine, neck, head, arms)
+	# 2) Composite Independent Upper-Body Layer onto upper 10 joints (spine, chest, neck, head, arms)
+	var upper_is_mocap: bool = false
 	if _upper_clip != null and _upper_weight_current > 0.001:
-		_sample_clip_eulers_into(_upper_clip, _upper_time_sec, h_scale_factor, _upper_eulers, _scratch_scales_upper)
+		upper_is_mocap = _upper_clip.is_mocap_backed()
+		_sample_clip_quats_into(
+			_upper_clip, _upper_time_sec, h_scale_factor,
+			_upper_quats, _scratch_plants_upper, _upper_eulers, _scratch_scales_upper
+		)
 		var u_blend: float = clampf(_upper_blend_elapsed_sec / maxf(_upper_blend_duration_sec, 0.0001), 0.0, 1.0)
 		var u_smooth: float = u_blend * u_blend * (3.0 - 2.0 * u_blend)
 		var layer_w: float = clampf(_upper_weight_current, 0.0, 1.0)
 		for i: int in range(PlayerRig.JOINT_COUNT):
 			if LOWER_BODY_MASK[i] == 0:
-				var e_up: Vector3 = _upper_eulers[i]
+				var q_up: Quaternion = _upper_quats[i]
 				if u_smooth < 0.999:
-					e_up = _upper_prev_eulers[i].lerp(e_up, u_smooth)
-				_curr_eulers[i] = _curr_eulers[i].lerp(e_up, layer_w)
+					q_up = _slerp_shortest(_upper_prev_quats[i], q_up, u_smooth)
+				_curr_rotations[i] = _slerp_shortest(_curr_rotations[i], q_up, layer_w)
 
-	# 3) Layered incommensurate organic breathing & athletic groove (zero single-sine robot feel!)
-	var pre_spring_hips_y: float = final_hips_off.y
-	if run_dynamics and dt > 0.00001:
-		var t_b: float = _breath_time_sec
-		# Prime-ratio frequencies prevent exact repeat seams across consecutive clip cycles
-		var wave_slow: float = sin(t_b * 0.73)
-		var wave_mid: float = sin(t_b * 1.83 + 0.8)
-		var wave_fast: float = sin(t_b * 2.67 + 1.9)
-		var wave_scan: float = cos(t_b * 1.19 + 0.5)
-		var active_clip_id: StringName = get_current_clip_id()
-		var is_idle_like: bool = (active_clip_id == &"idle" or active_clip_id == &"builder_idle" or active_clip_id == &"dejected")
-		var is_dribble_like: bool = (active_clip_id == &"dribble_r" or active_clip_id == &"dribble_l")
-		var rest_amp: float = 1.0 if is_idle_like else (0.72 if is_dribble_like else 0.35)
+	# 3) Organic Breathing & Second-Order Spring-Damper Dynamics
+	# Full spring-damper + layered groove runs on procedural clips; mocap clips preserve native
+	# human micro-motion & crisp release timing without spring lag!
+	var any_mocap: bool = base_is_mocap or upper_is_mocap
+	if not any_mocap:
+		for i: int in range(PlayerRig.JOINT_COUNT):
+			_curr_eulers[i] = _curr_rotations[i].get_euler() * RAD_TO_DEG
 
-		_curr_eulers[CharacterMeshBuilder.BONE_SPINE] += Vector3(
-			(wave_mid * 2.1 + wave_slow * 1.2) * rest_amp,
-			(wave_scan * 2.4 + wave_slow * 1.8) * rest_amp,
-			(wave_slow * 1.9 + wave_fast * 0.9) * rest_amp
-		)
-		_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_L] += Vector3(
-			(wave_fast * 2.4 + wave_slow * 1.6) * rest_amp,
-			0.0,
-			(-wave_mid * 2.6 - wave_slow * 1.4) * rest_amp
-		)
-		_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_R] += Vector3(
-			(-wave_fast * 2.0 + wave_slow * 1.4) * rest_amp,
-			0.0,
-			(wave_mid * 2.2 + wave_slow * 1.2) * rest_amp
-		)
-		_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_L] += Vector3(wave_mid * 2.8 * rest_amp, 0.0, 0.0)
-		_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_R] += Vector3(-wave_mid * 2.2 * rest_amp, 0.0, 0.0)
-		_curr_eulers[CharacterMeshBuilder.BONE_HEAD] += Vector3(
-			(wave_mid * 1.6) * rest_amp,
-			(wave_scan * 3.8 + wave_slow * 2.4) * rest_amp,
-			(wave_fast * 1.6) * rest_amp
-		)
-		if is_idle_like or is_dribble_like:
-			# Subtle non-repeating lateral weight groove
-			final_hips_off.x += wave_slow * 0.016 * h_scale_factor
+		if run_dynamics and dt > 0.00001:
+			var t_b: float = _breath_time_sec
+			var wave_slow: float = sin(t_b * 0.73)
+			var wave_mid: float = sin(t_b * 1.83 + 0.8)
+			var wave_fast: float = sin(t_b * 2.67 + 1.9)
+			var wave_scan: float = cos(t_b * 1.19 + 0.5)
+			var active_clip_id: StringName = get_current_clip_id()
+			var is_idle_like: bool = (active_clip_id == &"idle" or active_clip_id == &"builder_idle" or active_clip_id == &"dejected")
+			var is_dribble_like: bool = (active_clip_id == &"dribble_r" or active_clip_id == &"dribble_l")
+			var rest_amp: float = 1.0 if is_idle_like else (0.72 if is_dribble_like else 0.35)
 
-	# 4) Second-order spring-damper dynamics (responsive athletic weight, torso follow-through & whippy wrists)
-	if _springs_enabled and run_dynamics and dt > 0.00001:
-		final_hips_off = _spring_hips_pos.step_vec3(final_hips_off, dt)
-		_curr_eulers[CharacterMeshBuilder.BONE_HIPS] = _spring_hips_rot.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_HIPS], dt)
-		_curr_eulers[CharacterMeshBuilder.BONE_SPINE] = _spring_spine_rot.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SPINE], dt)
-		_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_L] = _spring_sh_l.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_L], dt)
-		_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_R] = _spring_sh_r.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_R], dt)
-		_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_L] = _spring_el_l.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_L], dt)
-		_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_R] = _spring_el_r.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_R], dt)
-		_curr_eulers[CharacterMeshBuilder.BONE_WRIST_L] = _spring_wr_l.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_WRIST_L], dt)
-		_curr_eulers[CharacterMeshBuilder.BONE_WRIST_R] = _spring_wr_r.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_WRIST_R], dt)
+			_curr_eulers[CharacterMeshBuilder.BONE_SPINE] += Vector3(
+				(wave_mid * 0.9 + wave_slow * 0.5) * rest_amp,
+				(wave_scan * 1.0 + wave_slow * 0.8) * rest_amp,
+				(wave_slow * 0.9 + wave_fast * 0.4) * rest_amp
+			)
+			_curr_eulers[CharacterMeshBuilder.BONE_CHEST] += Vector3(
+				(wave_mid * 1.2 + wave_slow * 0.7) * rest_amp,
+				(wave_scan * 1.4 + wave_slow * 1.0) * rest_amp,
+				(wave_slow * 1.0 + wave_fast * 0.5) * rest_amp
+			)
+			_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_L] += Vector3(
+				(wave_fast * 2.4 + wave_slow * 1.6) * rest_amp,
+				0.0,
+				(-wave_mid * 2.6 - wave_slow * 1.4) * rest_amp
+			)
+			_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_R] += Vector3(
+				(-wave_fast * 2.0 + wave_slow * 1.4) * rest_amp,
+				0.0,
+				(wave_mid * 2.2 + wave_slow * 1.2) * rest_amp
+			)
+			_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_L] += Vector3(wave_mid * 2.8 * rest_amp, 0.0, 0.0)
+			_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_R] += Vector3(-wave_mid * 2.2 * rest_amp, 0.0, 0.0)
+			_curr_eulers[CharacterMeshBuilder.BONE_HEAD] += Vector3(
+				(wave_mid * 1.6) * rest_amp,
+				(wave_scan * 3.8 + wave_slow * 2.4) * rest_amp,
+				(wave_fast * 1.6) * rest_amp
+			)
+			if is_idle_like or is_dribble_like:
+				final_hips_off.x += wave_slow * 0.016 * h_scale_factor
+
+		if _springs_enabled and run_dynamics and dt > 0.00001:
+			final_hips_off = _spring_hips_pos.step_vec3(final_hips_off, dt)
+			_curr_eulers[CharacterMeshBuilder.BONE_HIPS] = _spring_hips_rot.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_HIPS], dt)
+			_curr_eulers[CharacterMeshBuilder.BONE_SPINE] = _spring_spine_rot.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SPINE], dt)
+			_curr_eulers[CharacterMeshBuilder.BONE_CHEST] = _spring_chest_rot.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_CHEST], dt)
+			_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_L] = _spring_sh_l.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_L], dt)
+			_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_R] = _spring_sh_r.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_SHOULDER_R], dt)
+			_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_L] = _spring_el_l.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_L], dt)
+			_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_R] = _spring_el_r.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_ELBOW_R], dt)
+			_curr_eulers[CharacterMeshBuilder.BONE_WRIST_L] = _spring_wr_l.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_WRIST_L], dt)
+			_curr_eulers[CharacterMeshBuilder.BONE_WRIST_R] = _spring_wr_r.step_vec3(_curr_eulers[CharacterMeshBuilder.BONE_WRIST_R], dt)
+		else:
+			_reset_springs_to_current(final_hips_off)
+
+		for i: int in range(PlayerRig.JOINT_COUNT):
+			_curr_rotations[i] = Quaternion.from_euler(_curr_eulers[i] * DEG_TO_RAD).normalized()
 	else:
-		_reset_springs_to_current(final_hips_off)
+		# Keep Euler mirror & body springs synced cleanly for instant procedural cross-fades
+		# (Preserve _spring_gaze across frames so head gaze stabilization converges smoothly!)
+		for i: int in range(PlayerRig.JOINT_COUNT):
+			_curr_eulers[i] = _curr_rotations[i].get_euler() * RAD_TO_DEG
+		_reset_springs_to_current(final_hips_off, not run_dynamics)
 
-	# 5) Soft Head Gaze Stabilization (gently biases eyes toward camera/hoop without turret-locking!)
+	# 4) Soft Head Gaze Stabilization (Quaternion-space, works on BOTH mocap and procedural!)
 	if _gaze_enabled and run_dynamics and dt > 0.00001:
-		var gaze_w: float = _current_clip.gaze_weight if _current_clip != null else 0.45
+		var gaze_w: float = active_base_clip.gaze_weight if active_base_clip != null else 0.45
 		if _upper_clip != null and _upper_weight_current > 0.05:
 			gaze_w = lerpf(gaze_w, _upper_clip.gaze_weight, _upper_weight_current)
 		var target_gaze_deg: Vector3 = _compute_gaze_counter_rotation_deg(m, final_hips_off, gaze_w)
 		var smooth_gaze_deg: Vector3 = _spring_gaze.step_vec3(target_gaze_deg, dt)
-		_curr_eulers[CharacterMeshBuilder.BONE_NECK] += smooth_gaze_deg * 0.35
-		_curr_eulers[CharacterMeshBuilder.BONE_HEAD] += smooth_gaze_deg * 0.65
+		var q_neck_gaze: Quaternion = Quaternion.from_euler(smooth_gaze_deg * 0.35 * DEG_TO_RAD)
+		var q_head_gaze: Quaternion = Quaternion.from_euler(smooth_gaze_deg * 0.65 * DEG_TO_RAD)
+		_curr_rotations[CharacterMeshBuilder.BONE_NECK] = (_curr_rotations[CharacterMeshBuilder.BONE_NECK] * q_neck_gaze).normalized()
+		_curr_rotations[CharacterMeshBuilder.BONE_HEAD] = (_curr_rotations[CharacterMeshBuilder.BONE_HEAD] * q_head_gaze).normalized()
 
-	# 6) Convert final continuous Eulers to normalized Quaternions & lock all 16 joint scales strictly to Vector3.ONE
+	# 5) Apply normalized Quaternions to all 17 Node3D joints & strictly lock scale = Vector3.ONE
 	for i: int in range(PlayerRig.JOINT_COUNT):
-		var q_final: Quaternion = Quaternion.from_euler(_curr_eulers[i] * DEG_TO_RAD).normalized()
-		_curr_rotations[i] = q_final
 		var joint: Node3D = _rig.get_joint_by_index(i)
 		joint.position = _rig.get_joint_rest_position(i)
-		joint.quaternion = q_final
+		joint.quaternion = _curr_rotations[i]
 		joint.scale = Vector3.ONE
 
 	var hips_node: Node3D = _rig.get_joint_by_index(CharacterMeshBuilder.BONE_HIPS)
 	hips_node.position = _rig.get_joint_rest_position(CharacterMeshBuilder.BONE_HIPS) + final_hips_off
 
-	# 7) Smooth Foot-Floor Outsole Grounding Clamp (plants grounded shoes at Y = 0.0 without sprint pogo pops!)
-	var ground_w: float = 1.0 - _smoothstep(0.015 * h_scale_factor, 0.085 * h_scale_factor, pre_spring_hips_y)
-	_apply_foot_floor_grounding(m, hips_node, ground_w)
+	# 6) Planted-Foot 2-Bone Leg IK & Hardwood Outsole Grounding (locks stance feet to Y = 0.0!)
+	var active_lower_id: StringName = get_current_clip_id()
+	var is_sprint_or_jog: bool = (active_lower_id == &"jog" or active_lower_id == &"sprint")
+	var ik_strength: float = 0.0 if base_in_flight else (0.35 if is_sprint_or_jog else 1.0)
+	var level_strength: float = 0.0 if base_in_flight else (0.20 if is_sprint_or_jog else 0.62)
+	_apply_foot_floor_grounding(
+		m, hips_node, _curr_foot_plants[0], _curr_foot_plants[1], base_in_flight, ik_strength, level_strength
+	)
 
-	# 8) Drive BallRig IK-lite from Upper-Body clip if active with ball, else from Base clip
+	# 7) Drive BallRig Newtonian Bounce + Wrist-Anchored 2-Bone Arm IK-lite
 	if _ball_rig != null:
 		var ball_clip: AnimClipData = _current_clip
 		var ball_t: float = _current_time_sec
@@ -898,16 +1127,18 @@ func _evaluate_and_apply(dt: float, run_dynamics: bool) -> void:
 		var active_ball_mode: StringName = ball_clip.ball_mode if ball_clip != null else BallRig.MODE_NONE
 		var active_dur: float = ball_clip.duration_sec if ball_clip != null else 1.0
 		var active_apex: float = ball_clip.apex_time_sec if (ball_clip != null and ball_clip.apex_time_sec > 0.0) else JUMP_SHOT_APEX_SEC
+		var use_mocap_anchor: bool = ball_clip != null and ball_clip.is_mocap_backed()
 		_ball_rig.update_for_player(
 			_rig,
 			active_ball_mode,
 			ball_t,
 			active_dur,
 			active_apex,
-			false
+			false,
+			use_mocap_anchor
 		)
 
-	# Unconditionally lock all 16 Skeleton3D bone poses (with strict Vector3.ONE scale) & spine glyphs!
+	# Unconditionally lock all 17 Skeleton3D bone poses (strict Vector3.ONE scale) & chest jersey glyphs!
 	_rig.sync_skeleton_from_joints()
 
 
@@ -919,23 +1150,22 @@ func _compute_gaze_counter_rotation_deg(
 	if clip_gaze_w <= 0.01:
 		return Vector3.ZERO
 	var rig_xf: Transform3D = _rig.global_transform if _rig.is_inside_tree() else _rig.transform
-	var q_hips: Quaternion = Quaternion.from_euler(_curr_eulers[CharacterMeshBuilder.BONE_HIPS] * DEG_TO_RAD)
-	var q_spine: Quaternion = Quaternion.from_euler(_curr_eulers[CharacterMeshBuilder.BONE_SPINE] * DEG_TO_RAD)
-	var xf_hips: Transform3D = Transform3D(Basis(q_hips), m.joint_rest_locals[CharacterMeshBuilder.BONE_HIPS] + hips_off)
-	var xf_spine: Transform3D = xf_hips * Transform3D(Basis(q_spine), m.joint_rest_locals[CharacterMeshBuilder.BONE_SPINE])
-	var spine_world: Transform3D = rig_xf * xf_spine
+	var xf_hips: Transform3D = Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_HIPS]), m.joint_rest_locals[CharacterMeshBuilder.BONE_HIPS] + hips_off)
+	var xf_spine: Transform3D = xf_hips * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_SPINE]), m.joint_rest_locals[CharacterMeshBuilder.BONE_SPINE])
+	var xf_chest: Transform3D = xf_spine * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_CHEST]), m.joint_rest_locals[CharacterMeshBuilder.BONE_CHEST])
+	var chest_world: Transform3D = rig_xf * xf_chest
 
 	var head_local_center: Vector3 = (
 		m.joint_rest_locals[CharacterMeshBuilder.BONE_NECK]
 		+ m.joint_rest_locals[CharacterMeshBuilder.BONE_HEAD]
 		+ Vector3(0.0, m.head_h * 0.55, 0.0)
 	)
-	var head_world: Vector3 = spine_world * head_local_center
+	var head_world: Vector3 = chest_world * head_local_center
 	var to_target: Vector3 = _gaze_target_world - head_world
 	if to_target.length_squared() < 0.04:
 		return Vector3.ZERO
 
-	var local_dir: Vector3 = (spine_world.basis.orthonormalized().inverse() * to_target).normalized()
+	var local_dir: Vector3 = (chest_world.basis.orthonormalized().inverse() * to_target).normalized()
 	var yaw_deg: float = atan2(-local_dir.x, -local_dir.z) * RAD_TO_DEG
 	var pitch_deg: float = asin(clampf(local_dir.y, -0.85, 0.85)) * RAD_TO_DEG
 
@@ -945,7 +1175,7 @@ func _compute_gaze_counter_rotation_deg(
 		return Vector3.ZERO
 
 	# Preserve >80% of authored head fakes/scans while gently biasing eyes toward camera/hoop
-	var cur_nh: Vector3 = _curr_eulers[CharacterMeshBuilder.BONE_NECK] + _curr_eulers[CharacterMeshBuilder.BONE_HEAD]
+	var cur_nh: Vector3 = (_curr_rotations[CharacterMeshBuilder.BONE_NECK] * _curr_rotations[CharacterMeshBuilder.BONE_HEAD]).get_euler() * RAD_TO_DEG
 	var desired_yaw: float = clampf(yaw_deg, -34.0, 34.0) - cur_nh.y * 0.45
 	var desired_pitch: float = clampf(pitch_deg, -18.0, 20.0) - cur_nh.x * 0.45
 	return Vector3(
@@ -958,23 +1188,18 @@ func _compute_gaze_counter_rotation_deg(
 func _apply_foot_floor_grounding(
 	m: CharacterMeshBuilder.RigMetrics,
 	hips_node: Node3D,
-	ground_weight: float
+	plant_l: float,
+	plant_r: float,
+	is_airborne_flight: bool,
+	ik_strength: float,
+	level_strength: float
 ) -> void:
-	## Computes exact minimum sneaker outsole vertex Y across both ankles in rig-local space.
-	## Always prevents below-floor sinking (min_y < 0); smoothly grounds stance frames (ground_weight)
-	## so stride flight never snaps across a hard binary threshold.
-	var xf_hips: Transform3D = Transform3D(Basis(hips_node.quaternion), hips_node.position)
-
-	var xf_hip_l: Transform3D = xf_hips * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_HIP_L]), m.joint_rest_locals[CharacterMeshBuilder.BONE_HIP_L])
-	var xf_knee_l: Transform3D = xf_hip_l * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_KNEE_L]), m.joint_rest_locals[CharacterMeshBuilder.BONE_KNEE_L])
-	var xf_ankle_l: Transform3D = xf_knee_l * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_ANKLE_L]), m.joint_rest_locals[CharacterMeshBuilder.BONE_ANKLE_L])
-
-	var xf_hip_r: Transform3D = xf_hips * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_HIP_R]), m.joint_rest_locals[CharacterMeshBuilder.BONE_HIP_R])
-	var xf_knee_r: Transform3D = xf_hip_r * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_KNEE_R]), m.joint_rest_locals[CharacterMeshBuilder.BONE_KNEE_R])
-	var xf_ankle_r: Transform3D = xf_knee_r * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_ANKLE_R]), m.joint_rest_locals[CharacterMeshBuilder.BONE_ANKLE_R])
-
+	## Computes exact sneaker outsole lowest Y for both feet, seats hips cleanly without floor sink,
+	## runs 2-bone leg IK on planted feet to lock stance shoes onto Y = 0.0 while preserving mocap
+	## hip sway & torso lean, and finishes with an unconditional hardwood penetration clamp.
 	var hs: float = m.h_scale
-	var sole_y: float = -m.joint_rest_globals[CharacterMeshBuilder.BONE_ANKLE_L].y
+	var rest_ankle_y: float = m.joint_rest_globals[CharacterMeshBuilder.BONE_ANKLE_L].y
+	var sole_y: float = -rest_ankle_y
 	var foot_w: float = 0.132 * hs * 1.07 * 0.5
 	var foot_l: float = 0.308 * hs * 1.05 * 0.5
 	var foot_z: float = -0.058 * hs
@@ -985,18 +1210,112 @@ func _apply_foot_floor_grounding(
 	var mid_f_z: float = foot_z - hl_in
 	var mid_b_z: float = foot_z + hl_in
 
-	var min_y: float = minf(
-		_min_sole_y_for_ankle(xf_ankle_l, sole_y, hw_in, foot_w, toe_z, heel_z, mid_f_z, mid_b_z),
-		_min_sole_y_for_ankle(xf_ankle_r, sole_y, hw_in, foot_w, toe_z, heel_z, mid_f_z, mid_b_z)
-	)
+	var xf_hips: Transform3D = Transform3D(Basis(hips_node.quaternion), hips_node.position)
+	var xf_hip_l: Transform3D = xf_hips * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_HIP_L]), m.joint_rest_locals[CharacterMeshBuilder.BONE_HIP_L])
+	var xf_knee_l: Transform3D = xf_hip_l * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_KNEE_L]), m.joint_rest_locals[CharacterMeshBuilder.BONE_KNEE_L])
+	var xf_ankle_l: Transform3D = xf_knee_l * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_ANKLE_L]), m.joint_rest_locals[CharacterMeshBuilder.BONE_ANKLE_L])
 
-	if min_y < 0.0:
-		# Unconditional hardwood floor protection (zero sinking on grounded OR airborne landings)
-		hips_node.position.y += minf(-min_y, 0.28 * hs)
-	elif ground_weight > 0.001:
-		# Smoothly plant grounded stances at Y = 0.0 without binary flight-threshold pops
-		var pull_down: float = clampf(-min_y, -0.22 * hs, 0.0) * clampf(ground_weight, 0.0, 1.0)
-		hips_node.position.y += pull_down
+	var xf_hip_r: Transform3D = xf_hips * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_HIP_R]), m.joint_rest_locals[CharacterMeshBuilder.BONE_HIP_R])
+	var xf_knee_r: Transform3D = xf_hip_r * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_KNEE_R]), m.joint_rest_locals[CharacterMeshBuilder.BONE_KNEE_R])
+	var xf_ankle_r: Transform3D = xf_knee_r * Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_ANKLE_R]), m.joint_rest_locals[CharacterMeshBuilder.BONE_ANKLE_R])
+
+	var sole_l: float = _min_sole_y_for_ankle(xf_ankle_l, sole_y, hw_in, foot_w, toe_z, heel_z, mid_f_z, mid_b_z)
+	var sole_r: float = _min_sole_y_for_ankle(xf_ankle_r, sole_y, hw_in, foot_w, toe_z, heel_z, mid_f_z, mid_b_z)
+	var min_sole: float = minf(sole_l, sole_r)
+
+	# 1) Hips vertical floor seat / anti-penetration
+	# When full 2-bone Leg IK is active (ik_strength -> 1.0), keep hips at their athletic/absorption
+	# height so 2-bone Leg IK flexes the knees to plant the feet rather than erasing the crouch!
+	var max_plant: float = maxf(plant_l, plant_r)
+	var pre_seat_w: float = 1.0 if is_airborne_flight else clampf(1.0 - ik_strength, 0.0, 1.0)
+	var hips_dy: float = 0.0
+	if min_sole < 0.0:
+		if is_airborne_flight:
+			hips_dy = minf(-min_sole, 0.28 * hs)
+		else:
+			hips_dy = minf(-min_sole, 0.28 * hs) * pre_seat_w
+	elif not is_airborne_flight and max_plant > 0.001:
+		hips_dy = clampf(-min_sole, -0.22 * hs, 0.0) * clampf(max_plant, 0.0, 1.0) * pre_seat_w
+	hips_node.position.y += hips_dy
+
+	# 2) Planted-foot 2-bone Leg IK (locks BOTH planted feet flush to Y = 0.0!)
+	if not is_airborne_flight and ik_strength > 0.01:
+		var leg_len_max: float = (
+			m.joint_rest_locals[CharacterMeshBuilder.BONE_KNEE_L].length()
+			+ m.joint_rest_locals[CharacterMeshBuilder.BONE_ANKLE_L].length()
+		) * 0.985
+		var eff_pl: float = clampf(plant_l * ik_strength, 0.0, 1.0)
+		var eff_pr: float = clampf(plant_r * ik_strength, 0.0, 1.0)
+
+		var tgt_l: Vector3 = Vector3(
+			xf_ankle_l.origin.x,
+			lerpf(xf_ankle_l.origin.y - sole_l, rest_ankle_y, level_strength),
+			xf_ankle_l.origin.z
+		)
+		var tgt_r: Vector3 = Vector3(
+			xf_ankle_r.origin.x,
+			lerpf(xf_ankle_r.origin.y - sole_r, rest_ankle_y, level_strength),
+			xf_ankle_r.origin.z
+		)
+
+		# Guard against hips dropping below minimum folded-leg reach & pull down if out of reach
+		var min_hips_y: float = m.hip_y * 0.62
+		if hips_node.position.y < min_hips_y:
+			hips_dy += (min_hips_y - hips_node.position.y)
+			hips_node.position.y = min_hips_y
+
+		var extra_drop: float = 0.0
+		if eff_pl > 0.40:
+			var hip_l_cur: Vector3 = Vector3(xf_hip_l.origin.x, xf_hip_l.origin.y + hips_dy, xf_hip_l.origin.z)
+			var d_l: float = hip_l_cur.distance_to(tgt_l)
+			if d_l > leg_len_max:
+				extra_drop = maxf(extra_drop, (d_l - leg_len_max) * eff_pl)
+		if eff_pr > 0.40:
+			var hip_r_cur: Vector3 = Vector3(xf_hip_r.origin.x, xf_hip_r.origin.y + hips_dy, xf_hip_r.origin.z)
+			var d_r: float = hip_r_cur.distance_to(tgt_r)
+			if d_r > leg_len_max:
+				extra_drop = maxf(extra_drop, (d_r - leg_len_max) * eff_pr)
+		if extra_drop > 0.001:
+			hips_node.position.y -= minf(extra_drop, 0.16 * hs)
+
+		if eff_pl > 0.05:
+			_rig.solve_leg_ik_2bone(true, tgt_l, eff_pl, level_strength)
+		if eff_pr > 0.05:
+			_rig.solve_leg_ik_2bone(false, tgt_r, eff_pr, level_strength)
+
+		# Sync solved leg rotations back into _curr_rotations & verify final hardwood floor clearance
+		var leg_bones: PackedInt32Array = PackedInt32Array([
+			CharacterMeshBuilder.BONE_HIP_L,
+			CharacterMeshBuilder.BONE_KNEE_L,
+			CharacterMeshBuilder.BONE_ANKLE_L,
+			CharacterMeshBuilder.BONE_HIP_R,
+			CharacterMeshBuilder.BONE_KNEE_R,
+			CharacterMeshBuilder.BONE_ANKLE_R,
+		])
+		for lb: int in leg_bones:
+			_curr_rotations[lb] = _rig.get_joint_by_index(lb).quaternion
+
+		var xf_h2: Transform3D = Transform3D(Basis(hips_node.quaternion), hips_node.position)
+		var xf_al2: Transform3D = (
+			xf_h2
+			* Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_HIP_L]), m.joint_rest_locals[CharacterMeshBuilder.BONE_HIP_L])
+			* Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_KNEE_L]), m.joint_rest_locals[CharacterMeshBuilder.BONE_KNEE_L])
+			* Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_ANKLE_L]), m.joint_rest_locals[CharacterMeshBuilder.BONE_ANKLE_L])
+		)
+		var xf_ar2: Transform3D = (
+			xf_h2
+			* Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_HIP_R]), m.joint_rest_locals[CharacterMeshBuilder.BONE_HIP_R])
+			* Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_KNEE_R]), m.joint_rest_locals[CharacterMeshBuilder.BONE_KNEE_R])
+			* Transform3D(Basis(_curr_rotations[CharacterMeshBuilder.BONE_ANKLE_R]), m.joint_rest_locals[CharacterMeshBuilder.BONE_ANKLE_R])
+		)
+		var final_min: float = minf(
+			_min_sole_y_for_ankle(xf_al2, sole_y, hw_in, foot_w, toe_z, heel_z, mid_f_z, mid_b_z),
+			_min_sole_y_for_ankle(xf_ar2, sole_y, hw_in, foot_w, toe_z, heel_z, mid_f_z, mid_b_z)
+		)
+		if final_min < 0.0:
+			hips_node.position.y += minf(-final_min, 0.16 * hs)
+		elif max_plant > 0.85 and final_min > 0.003:
+			hips_node.position.y -= minf(final_min, 0.03 * hs)
 
 
 static func _min_sole_y_for_ankle(
@@ -1054,6 +1373,10 @@ static func get_extended_clip_ids() -> Array[StringName]:
 	return ids
 
 
+static func get_mocap_clip_ids() -> Array[StringName]:
+	return MOCAP_CLIP_IDS
+
+
 static func _ensure_library() -> void:
 	if not _clip_library.is_empty():
 		return
@@ -1083,6 +1406,38 @@ static func _ensure_library() -> void:
 	_register(_build_react_hair_nod())
 	_register(_build_react_dribble_pop())
 	_register(_build_react_kick_check())
+	_load_baked_mocap_library()
+
+
+static func _load_baked_mocap_library() -> void:
+	for cid: StringName in MOCAP_CLIP_IDS:
+		var res_path: String = "%s/%s.tres" % [MOCAP_DIR_RES, String(cid)]
+		if not ResourceLoader.exists(res_path):
+			continue
+		var mocap: MocapClipData = ResourceLoader.load(res_path) as MocapClipData
+		if mocap == null:
+			push_warning("ProceduralAnimator: failed to load mocap resource %s" % res_path)
+			continue
+		var errs: PackedStringArray = mocap.validate()
+		if not errs.is_empty():
+			push_warning("ProceduralAnimator: invalid mocap '%s': %s" % [String(cid), ", ".join(errs)])
+			continue
+		var clip: AnimClipData = _clip_library.get(cid, null)
+		if clip == null:
+			clip = AnimClipData.new()
+			clip.clip_id = cid
+		clip.mocap_data = mocap
+		clip.duration_sec = mocap.duration_sec
+		clip.looping = mocap.looping
+		clip.apex_time_sec = mocap.apex_time_sec
+		clip.ball_mode = mocap.ball_mode
+		clip.is_airborne = mocap.is_airborne
+		clip.takeoff_time_sec = mocap.takeoff_time_sec
+		clip.landing_time_sec = mocap.landing_time_sec
+		clip.dribble_push_phase = mocap.dribble_push_phase
+		clip.reference_speed_mps = mocap.reference_speed_mps
+		clip.gaze_weight = mocap.gaze_weight
+		_register(clip)
 
 
 static func _register(clip: AnimClipData) -> void:

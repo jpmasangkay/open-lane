@@ -5,6 +5,9 @@ extends Node3D
 ## chain onto curved 3D dribble pockets, crossovers, shots, layups, passes, and dunks.
 
 const BALL_RADIUS_M: float = 0.120
+const GRAVITY_MPS2: float = 9.81
+const BALL_RESTITUTION: float = 0.82
+const DEFAULT_DRIBBLE_CYCLE_SEC: float = 0.66
 const BALL_ORANGE: Color = Color("#e86a17")
 const SEAM_BLACK: Color = Color("#181920")
 
@@ -43,6 +46,9 @@ var _spin_angle: float = 0.0
 var _spin_yaw: float = 0.35
 var _last_ik_applied: bool = false
 var _initialized: bool = false
+var _cached_release_mode: StringName = MODE_NONE
+var _cached_release_local: Vector3 = Vector3.ZERO
+var _has_cached_release: bool = false
 
 
 static func is_ik_active_for_mode(ball_mode: StringName) -> bool:
@@ -68,7 +74,8 @@ func update_for_player(
 	clip_time_sec: float,
 	clip_duration_sec: float,
 	apex_time_sec: float = 0.55,
-	sync_skeleton: bool = true
+	sync_skeleton: bool = true,
+	use_mocap_wrist_anchor: bool = false
 ) -> void:
 	_ensure_initialized()
 	_last_ik_applied = false
@@ -78,9 +85,15 @@ func update_for_player(
 
 	if not is_ik_active_for_mode(ball_mode):
 		visible = false
+		_has_cached_release = false
+		_cached_release_mode = MODE_NONE
 		if sync_skeleton:
 			rig.sync_skeleton_from_joints()
 		return
+
+	if ball_mode != _cached_release_mode:
+		_has_cached_release = false
+		_cached_release_mode = ball_mode
 
 	visible = true
 	var m: CharacterMeshBuilder.RigMetrics = rig.get_metrics()
@@ -295,13 +308,13 @@ func update_for_player(
 				pole_r = pop_pole
 
 		MODE_DRIBBLE_R, MODE_DRIBBLE_L:
-			# Curved 3D arcade-athletic dribble pocket:
-			# Ball sweeps forward/outward on push-down -> rebounds back & up into hip pocket
-			# as hips/knees pump in sync; IK yields smoothly at bounce bottom for crisp elbow/wrist snap!
+			# Newtonian gravity + restitution (e=0.82) curved 3D dribble pocket synced to push-down cycle:
+			# Ball sweeps forward/outward on push-down -> rebounds elastically under g=9.81 m/s^2
+			# into rising palm; 2-bone arm IK-lite snaps wrist cleanly onto ball without elbow flips!
 			var is_left: bool = ball_mode == MODE_DRIBBLE_L
 			var side_s: float = -1.0 if is_left else 1.0
-			ball_world = _compute_curved_dribble_ball_pos(hips_world, rig_rot, m, side_s, t_norm, 1.0)
-			var hand_pt: Vector3 = _compute_curved_dribble_hand_pos(ball_world, hips_world, rig_rot, m, side_s, t_norm)
+			ball_world = _compute_curved_dribble_ball_pos(hips_world, rig_rot, m, side_s, t_norm, 1.0, dur)
+			var hand_pt: Vector3 = _compute_curved_dribble_hand_pos(ball_world, hips_world, rig_rot, m, side_s, t_norm, dur)
 			var dribble_ik: float = _evaluate_dribble_ik_envelope(t_norm)
 			var dribble_pole: Vector3 = Vector3(side_s * 0.62, 0.06, 0.78).normalized()
 			if is_left:
@@ -359,92 +372,190 @@ func update_for_player(
 			_spin_angle = fmod(_spin_angle + 0.36, TAU)
 
 		MODE_SHOT:
-			# Textbook 1-motion NBA jump shot locked to exact apex_time_sec (0.550s):
-			# 0.00..0.15s -> ball dips down into low shooting-side waist/rib load pocket
-			# 0.15..0.35s -> gathers straight up shooting side to forehead set-point (elbow tucked under!)
-			# 0.35..0.55s -> drives smoothly to high release; guide hand peels off smoothly (0.36..0.46s),
-			#                shooting IK yields smoothly (0.45..0.53s) straight into held gooseneck follow-through!
+			# Jump shot locked strictly to apex_time_sec (0.550s):
+			# On mocap clips, ball tracks the authentic Rokoko shooting wrist up through gather ->
+			# set-point -> exact 0.550s release, then launches on true g=9.81 m/s^2 ballistic arc!
 			var release_t: float = clampf(apex_time_sec, 0.35, dur * 0.85)
 			var catch_local: Vector3 = Vector3(0.08 * m.h_scale, 0.14 * m.h_scale, -0.34 * m.h_scale)
 			var dip_local: Vector3 = Vector3(0.11 * m.h_scale, 0.01 * m.h_scale, -0.35 * m.h_scale)
 			var set_local: Vector3 = Vector3(0.11 * m.h_scale, m.torso_h + m.head_h * 0.72, -0.26 * m.h_scale)
 			var release_local: Vector3 = Vector3(0.10 * m.h_scale, m.torso_h + m.head_h + m.upper_arm_len * 0.92, -0.27 * m.h_scale)
 
+			var wr_r_shot: Node3D = rig.get_joint_by_index(CharacterMeshBuilder.BONE_WRIST_R)
+			var wr_l_shot: Node3D = rig.get_joint_by_index(CharacterMeshBuilder.BONE_WRIST_L)
+			var wr_r_world: Vector3 = wr_r_shot.global_position if rig.is_inside_tree() else (rig_xf * m.joint_rest_globals[CharacterMeshBuilder.BONE_WRIST_R])
+			var wr_l_world: Vector3 = wr_l_shot.global_position if rig.is_inside_tree() else (rig_xf * m.joint_rest_globals[CharacterMeshBuilder.BONE_WRIST_L])
+
 			if clip_time_sec <= release_t:
-				var dip_end: float = release_t * 0.28 # ~0.154s
-				var set_end: float = release_t * 0.64 # ~0.352s
-				var local_ball: Vector3 = catch_local
-				if clip_time_sec <= dip_end:
-					var u0: float = _smooth01(clip_time_sec / maxf(dip_end, 0.01))
-					local_ball = catch_local.lerp(dip_local, u0)
-				elif clip_time_sec <= set_end:
-					var u1: float = _smooth01((clip_time_sec - dip_end) / maxf(set_end - dip_end, 0.01))
-					# Subtle outward-then-inward shooting-pocket gather arc
-					var arc_z: float = -sin(u1 * PI) * 0.04 * m.h_scale
-					local_ball = dip_local.lerp(set_local, u1) + Vector3(0.0, 0.0, arc_z)
+				if use_mocap_wrist_anchor:
+					# Anchor directly to mocap shooting palm (blended with guide hand during lower gather)
+					var guide_mix: float = 0.35 * (1.0 - _smoothstep(release_t * 0.55, release_t * 0.80, clip_time_sec))
+					var palm_cup: Vector3 = wr_r_world.lerp(wr_l_world, guide_mix) + rig_rot * Vector3(0.0, BALL_RADIUS_M * 0.92, -0.065)
+					ball_world = palm_cup
+					if clip_time_sec >= release_t - 0.16:
+						_cached_release_local = rig_xf.affine_inverse() * ball_world
+						_has_cached_release = true
+					var r_fade_m: float = 1.0 - _smoothstep(release_t * 0.82, release_t * 0.98, clip_time_sec)
+					if r_fade_m > 0.01:
+						snap_right = true
+						target_r = ball_world + rig_rot * Vector3(0.02, -BALL_RADIUS_M * 0.86, 0.04)
+						ik_blend_r = 0.55 * r_fade_m
+						pole_r = Vector3(0.24, -0.68, -0.69).normalized()
+					var l_fade_m: float = 1.0 - _smoothstep(release_t * 0.66, release_t * 0.84, clip_time_sec)
+					if l_fade_m > 0.01:
+						snap_left = true
+						target_l = ball_world + rig_rot * Vector3(-BALL_RADIUS_M * 0.94, -0.02, 0.02)
+						ik_blend_l = 0.55 * l_fade_m
+						pole_l = Vector3(-0.68, -0.50, 0.54).normalized()
 				else:
-					var u2: float = (clip_time_sec - set_end) / maxf(release_t - set_end, 0.01)
-					var fast_up: float = 1.0 - pow(1.0 - clampf(u2, 0.0, 1.0), 1.85)
-					local_ball = set_local.lerp(release_local, fast_up)
+					var dip_end: float = release_t * 0.28 # ~0.154s
+					var set_end: float = release_t * 0.64 # ~0.352s
+					var local_ball: Vector3 = catch_local
+					if clip_time_sec <= dip_end:
+						var u0: float = _smooth01(clip_time_sec / maxf(dip_end, 0.01))
+						local_ball = catch_local.lerp(dip_local, u0)
+					elif clip_time_sec <= set_end:
+						var u1: float = _smooth01((clip_time_sec - dip_end) / maxf(set_end - dip_end, 0.01))
+						var arc_z: float = -sin(u1 * PI) * 0.04 * m.h_scale
+						local_ball = dip_local.lerp(set_local, u1) + Vector3(0.0, 0.0, arc_z)
+					else:
+						var u2: float = (clip_time_sec - set_end) / maxf(release_t - set_end, 0.01)
+						var fast_up: float = 1.0 - pow(1.0 - clampf(u2, 0.0, 1.0), 1.85)
+						local_ball = set_local.lerp(release_local, fast_up)
 
-				ball_world = spine_world + rig_rot * local_ball
+					ball_world = spine_world + rig_rot * local_ball
 
-				# Shooting hand IK yields smoothly BEFORE 0.55s apex -> ZERO 1-frame snap into gooseneck!
-				var r_fade: float = 1.0 - _smoothstep(release_t * 0.80, release_t * 0.96, clip_time_sec)
-				if r_fade > 0.01:
-					snap_right = true
-					target_r = ball_world + rig_rot * Vector3(0.025, -BALL_RADIUS_M * 0.88, 0.045)
-					ik_blend_r = 0.86 * r_fade
-					# Anatomical tucked shooting elbow directly forward-down under ball
-					pole_r = Vector3(0.22, -0.68, -0.70).normalized()
+					var r_fade: float = 1.0 - _smoothstep(release_t * 0.80, release_t * 0.96, clip_time_sec)
+					if r_fade > 0.01:
+						snap_right = true
+						target_r = ball_world + rig_rot * Vector3(0.025, -BALL_RADIUS_M * 0.88, 0.045)
+						ik_blend_r = 0.86 * r_fade
+						pole_r = Vector3(0.22, -0.68, -0.70).normalized()
 
-				# Guide hand peels smoothly off side of ball BEFORE apex (0.64..0.82 * release_t)
-				var l_fade: float = 1.0 - _smoothstep(release_t * 0.64, release_t * 0.82, clip_time_sec)
-				if l_fade > 0.01:
-					snap_left = true
-					target_l = ball_world + rig_rot * Vector3(-BALL_RADIUS_M * 0.96, -0.02, 0.02)
-					ik_blend_l = 0.84 * l_fade
-					pole_l = Vector3(-0.68, -0.50, 0.54).normalized()
+					var l_fade: float = 1.0 - _smoothstep(release_t * 0.64, release_t * 0.82, clip_time_sec)
+					if l_fade > 0.01:
+						snap_left = true
+						target_l = ball_world + rig_rot * Vector3(-BALL_RADIUS_M * 0.96, -0.02, 0.02)
+						ik_blend_l = 0.84 * l_fade
+						pole_l = Vector3(-0.68, -0.50, 0.54).normalized()
 			else:
-				# Crisp high-arc ballistic shot launch from exact fingertips with backspin
+				# Crisp high-arc ballistic shot launch (g = 9.81 m/s^2) from release fingertips with backspin
 				var air_t: float = clip_time_sec - release_t
 				var release_origin: Vector3 = spine_world + rig_rot * release_local
-				var launch_vel: Vector3 = rig_rot * Vector3(0.0, 4.1, -2.9)
-				ball_world = release_origin + launch_vel * air_t + Vector3(0.0, -4.9 * air_t * air_t, 0.0)
+				if use_mocap_wrist_anchor:
+					if _has_cached_release:
+						release_origin = rig_xf * _cached_release_local
+					else:
+						var fallback_y: float = m.hip_y + 0.44 * m.h_scale + m.torso_h + m.head_h * 0.85 + m.upper_arm_len * 0.72
+						release_origin = rig_xf * Vector3(0.10 * m.h_scale, fallback_y, -0.28 * m.h_scale)
+				var launch_vel: Vector3 = rig_rot * Vector3(0.0, 4.15, -2.95)
+				ball_world = release_origin + launch_vel * air_t + Vector3(0.0, -0.5 * GRAVITY_MPS2 * air_t * air_t, 0.0)
 				ball_world.y = maxf(BALL_RADIUS_M, ball_world.y)
 				_spin_angle = fmod(_spin_angle - 0.48, TAU)
 
 		MODE_LAYUP:
 			var wr_r: Node3D = rig.get_joint_by_index(CharacterMeshBuilder.BONE_WRIST_R)
 			var hand_world: Vector3 = wr_r.global_position if rig.is_inside_tree() else (rig_xf * m.joint_rest_globals[CharacterMeshBuilder.BONE_WRIST_R])
-			ball_world = hand_world + rig_rot * Vector3(0.0, BALL_RADIUS_M * 0.85, -0.06)
-			snap_right = true
-			target_r = ball_world + rig_rot * Vector3(0.0, -BALL_RADIUS_M * 0.90, 0.03)
-			ik_blend_r = 0.78
-			pole_r = Vector3(0.28, -0.66, -0.70).normalized()
+			var layup_rel: float = clampf(apex_time_sec, 0.35, dur * 0.78)
+			if use_mocap_wrist_anchor and clip_time_sec > layup_rel:
+				var air_l: float = clip_time_sec - layup_rel
+				var rel_l: Vector3 = (
+					rig_xf * _cached_release_local
+					if _has_cached_release
+					else hand_world + rig_rot * Vector3(0.0, BALL_RADIUS_M * 0.90, -0.06)
+				)
+				ball_world = rel_l + (rig_rot * Vector3(0.0, 2.4, -1.5)) * air_l + Vector3(0.0, -0.5 * GRAVITY_MPS2 * air_l * air_l, 0.0)
+				ball_world.y = maxf(BALL_RADIUS_M, ball_world.y)
+				_spin_angle = fmod(_spin_angle - 0.42, TAU)
+			else:
+				ball_world = hand_world + rig_rot * Vector3(0.0, BALL_RADIUS_M * 0.85, -0.06)
+				if use_mocap_wrist_anchor and clip_time_sec >= layup_rel - 0.18:
+					_cached_release_local = rig_xf.affine_inverse() * ball_world
+					_has_cached_release = true
+				snap_right = true
+				target_r = ball_world + rig_rot * Vector3(0.0, -BALL_RADIUS_M * 0.90, 0.03)
+				ik_blend_r = 0.50 if use_mocap_wrist_anchor else 0.78
+				pole_r = Vector3(0.28, -0.66, -0.70).normalized()
 
 		MODE_DUNK:
 			var wr_r: Node3D = rig.get_joint_by_index(CharacterMeshBuilder.BONE_WRIST_R)
-			var hand_world: Vector3 = wr_r.global_position if rig.is_inside_tree() else (rig_xf * m.joint_rest_globals[CharacterMeshBuilder.BONE_WRIST_R])
-			ball_world = hand_world + rig_rot * Vector3(0.02, BALL_RADIUS_M * 0.75, -0.09)
-			snap_right = true
-			target_r = ball_world + rig_rot * Vector3(0.0, -BALL_RADIUS_M * 0.80, 0.05)
-			ik_blend_r = 0.82
-			pole_r = Vector3(0.45, -0.58, 0.68).normalized()
+			var wr_l: Node3D = rig.get_joint_by_index(CharacterMeshBuilder.BONE_WRIST_L)
+			var hand_r_w: Vector3 = wr_r.global_position if rig.is_inside_tree() else (rig_xf * m.joint_rest_globals[CharacterMeshBuilder.BONE_WRIST_R])
+			var hand_l_w: Vector3 = wr_l.global_position if rig.is_inside_tree() else (rig_xf * m.joint_rest_globals[CharacterMeshBuilder.BONE_WRIST_L])
+			var dunk_flush_t: float = clampf(apex_time_sec + 0.06, 0.42, dur * 0.76)
+			if use_mocap_wrist_anchor and clip_time_sec > dunk_flush_t:
+				# Ball flushed downward through rim under gravity after slam apex!
+				var air_d: float = clip_time_sec - dunk_flush_t
+				var rel_d: Vector3 = (
+					rig_xf * _cached_release_local
+					if _has_cached_release
+					else hand_r_w.lerp(hand_l_w, 0.45) + rig_rot * Vector3(0.0, 0.02, -0.10)
+				)
+				ball_world = rel_d + (rig_rot * Vector3(0.0, -1.8, -0.55)) * air_d + Vector3(0.0, -0.5 * GRAVITY_MPS2 * air_d * air_d, 0.0)
+				ball_world.y = maxf(BALL_RADIUS_M, ball_world.y)
+				_spin_angle = fmod(_spin_angle + 0.35, TAU)
+			elif use_mocap_wrist_anchor:
+				# Two-hand dunk grip centered between both mocap palms
+				ball_world = hand_r_w.lerp(hand_l_w, 0.45) + rig_rot * Vector3(0.0, BALL_RADIUS_M * 0.55, -0.07)
+				if clip_time_sec >= dunk_flush_t - 0.20:
+					_cached_release_local = rig_xf.affine_inverse() * ball_world
+					_has_cached_release = true
+				snap_right = true
+				snap_left = true
+				target_r = ball_world + rig_rot * Vector3(BALL_RADIUS_M * 0.88, -0.04, 0.04)
+				target_l = ball_world + rig_rot * Vector3(-BALL_RADIUS_M * 0.88, -0.04, 0.04)
+				ik_blend_r = 0.52
+				ik_blend_l = 0.48
+				pole_r = Vector3(0.50, -0.54, 0.68).normalized()
+				pole_l = Vector3(-0.50, -0.54, 0.68).normalized()
+			else:
+				ball_world = hand_r_w + rig_rot * Vector3(0.02, BALL_RADIUS_M * 0.75, -0.09)
+				snap_right = true
+				target_r = ball_world + rig_rot * Vector3(0.0, -BALL_RADIUS_M * 0.80, 0.05)
+				ik_blend_r = 0.82
+				pole_r = Vector3(0.45, -0.58, 0.68).normalized()
 
 		MODE_PASS:
-			var push_u: float = AnimKeyframeData.evaluate_ease(AnimKeyframeData.EaseProfile.SNAP_OUT, clampf(t_norm / 0.40, 0.0, 1.0)) if t_norm < 0.40 else (1.0 - clampf((t_norm - 0.55) / 0.45, 0.0, 1.0))
-			var local_p: Vector3 = Vector3(0.0, m.torso_h * 0.56, lerpf(-0.30, -0.76, push_u) * m.h_scale)
-			ball_world = spine_world + rig_rot * local_p
-			var pass_blend: float = 0.86 * (1.0 - _smoothstep(0.34, 0.46, t_norm) * 0.45)
-			snap_left = true
-			snap_right = true
-			target_l = ball_world + rig_rot * Vector3(-BALL_RADIUS_M * 0.95, 0.0, 0.04)
-			target_r = ball_world + rig_rot * Vector3(BALL_RADIUS_M * 0.95, 0.0, 0.04)
-			ik_blend_l = pass_blend
-			ik_blend_r = pass_blend
-			pole_l = Vector3(-0.74, -0.34, 0.58).normalized()
-			pole_r = Vector3(0.74, -0.34, 0.58).normalized()
+			if use_mocap_wrist_anchor:
+				var wr_lp: Node3D = rig.get_joint_by_index(CharacterMeshBuilder.BONE_WRIST_L)
+				var wr_rp: Node3D = rig.get_joint_by_index(CharacterMeshBuilder.BONE_WRIST_R)
+				var lp_w: Vector3 = wr_lp.global_position if rig.is_inside_tree() else (rig_xf * m.joint_rest_globals[CharacterMeshBuilder.BONE_WRIST_L])
+				var rp_w: Vector3 = wr_rp.global_position if rig.is_inside_tree() else (rig_xf * m.joint_rest_globals[CharacterMeshBuilder.BONE_WRIST_R])
+				var mid_hands: Vector3 = (lp_w + rp_w) * 0.5 + rig_rot * Vector3(0.0, 0.02, -0.07)
+				if t_norm <= 0.42:
+					ball_world = mid_hands
+					if t_norm >= 0.26:
+						_cached_release_local = rig_xf.affine_inverse() * ball_world
+						_has_cached_release = true
+					var p_ik: float = 0.62 * (1.0 - _smoothstep(0.32, 0.42, t_norm))
+					snap_left = true
+					snap_right = true
+					target_l = ball_world + rig_rot * Vector3(-BALL_RADIUS_M * 0.94, 0.0, 0.03)
+					target_r = ball_world + rig_rot * Vector3(BALL_RADIUS_M * 0.94, 0.0, 0.03)
+					ik_blend_l = p_ik
+					ik_blend_r = p_ik
+					pole_l = Vector3(-0.74, -0.34, 0.58).normalized()
+					pole_r = Vector3(0.74, -0.34, 0.58).normalized()
+				else:
+					# Crisp chest-pass release flying forward along -Z with gentle gravity drop
+					var flight_t: float = (t_norm - 0.42) * dur
+					var pass_origin: Vector3 = rig_xf * _cached_release_local if _has_cached_release else mid_hands
+					ball_world = pass_origin + (rig_rot * Vector3(0.0, 0.45, -4.6)) * flight_t + Vector3(0.0, -0.5 * GRAVITY_MPS2 * flight_t * flight_t, 0.0)
+					ball_world.y = maxf(BALL_RADIUS_M, ball_world.y)
+					_spin_angle = fmod(_spin_angle - 0.44, TAU)
+			else:
+				var push_u: float = AnimKeyframeData.evaluate_ease(AnimKeyframeData.EaseProfile.SNAP_OUT, clampf(t_norm / 0.40, 0.0, 1.0)) if t_norm < 0.40 else (1.0 - clampf((t_norm - 0.55) / 0.45, 0.0, 1.0))
+				var local_p: Vector3 = Vector3(0.0, m.torso_h * 0.56, lerpf(-0.30, -0.76, push_u) * m.h_scale)
+				ball_world = spine_world + rig_rot * local_p
+				var pass_blend: float = 0.86 * (1.0 - _smoothstep(0.34, 0.46, t_norm) * 0.45)
+				snap_left = true
+				snap_right = true
+				target_l = ball_world + rig_rot * Vector3(-BALL_RADIUS_M * 0.95, 0.0, 0.04)
+				target_r = ball_world + rig_rot * Vector3(BALL_RADIUS_M * 0.95, 0.0, 0.04)
+				ik_blend_l = pass_blend
+				ik_blend_r = pass_blend
+				pole_l = Vector3(-0.74, -0.34, 0.58).normalized()
+				pole_r = Vector3(0.74, -0.34, 0.58).normalized()
 
 	if snap_left and ik_blend_l > 0.01:
 		solve_arm_ik_lite(rig, true, target_l, ik_blend_l, pole_l)
@@ -471,27 +582,62 @@ func update_for_player(
 			_shadow_mat.set_shader_parameter("opacity", clampf(1.0 - floor_drop * 0.45, 0.18, 1.0))
 
 
-static func evaluate_pocket_dribble_height(raw_phase: float) -> float:
-	## Lively arcade-athletic basketball pocket-dribble vertical curve on phase in [0, 1]:
-	## 0.00..0.24 -> fluid hip-pocket cushion & float arc peaking at 0.14 (never a flat frozen shelf!)
-	## 0.24..0.50 -> accelerating wrist/elbow push-down into hardwood (0.00 at exact 0.50)
-	## 0.50..0.76 -> crisp elastic floor rebound rising into catching pocket (>= 0.96 at 0.76)
-	## 0.76..1.00 -> weighted pocket absorption curving smoothly into next load
+static func evaluate_newtonian_bounce_y(
+	raw_phase: float,
+	cycle_dur_sec: float = DEFAULT_DRIBBLE_CYCLE_SEC,
+	low_y: float = BALL_RADIUS_M,
+	high_y: float = 0.94,
+	restitution: float = BALL_RESTITUTION
+) -> float:
+	## Newtonian basketball bounce vertical height (meters) driven by earth gravity (g = 9.81 m/s^2)
+	## and exact floor restitution (v_up = -e * v_impact) at floor impact phase p = 0.50:
+	## - p in [0.00, 0.24): palm-cradled pocket float arc peaking at p = 0.14
+	## - p in [0.24, 0.50): accelerated wrist push + gravity arriving at hardwood with v_impact = -v_up / e
+	## - p in [0.50, 0.76): pure ballistic gravity rebound y(tau) = low_y + v_up * tau - 0.5 * g * tau^2
+	## - p in [0.76, 1.00): palm catch deceleration curving back into hip pocket
 	var p: float = fposmod(raw_phase, 1.0)
+	var span_h: float = maxf(0.10, high_y - low_y)
+	var dur: float = clampf(cycle_dur_sec, 0.25, 1.50)
+	var e: float = clampf(restitution, 0.55, 0.95)
+	var t_down: float = 0.26 * dur
+	var t_up: float = 0.26 * dur
+
+	# Exact rebound launch velocity under g=9.81 m/s^2 to reach 97.5% pocket height at p = 0.76
+	var h_catch: float = 0.975 * span_h
+	var v_up: float = (h_catch + 0.5 * GRAVITY_MPS2 * t_up * t_up) / t_up
+	var v_impact_mag: float = v_up / e # Exact Newtonian restitution: v_up = -e * v_impact
+
 	if p < 0.24:
 		var u_hang: float = p / 0.24
-		# Smooth arc: 0.87 -> 1.00 (at p=0.135) -> 0.94 (at p=0.24)
 		var s: float = sin(u_hang * PI * 0.86)
-		return 0.87 + 0.13 * s
+		return low_y + (0.87 + 0.13 * s) * span_h
 	if p < 0.50:
-		var u_down: float = (p - 0.24) / 0.26
-		return 0.94 * (1.0 - pow(u_down, 1.80))
+		# Downward hand push + gravity reaching exact v_impact at floor contact p = 0.50
+		var tau: float = (p - 0.24) * dur
+		var rem: float = maxf(0.0, t_down - tau)
+		var h0: float = (0.87 + 0.13 * sin(PI * 0.86)) * span_h
+		var a_down: float = 2.0 * (v_impact_mag * t_down - h0) / (t_down * t_down)
+		var y_rel: float = v_impact_mag * rem - 0.5 * a_down * rem * rem
+		return maxf(low_y, low_y + y_rel)
 	if p < 0.76:
-		var u_up: float = (p - 0.50) / 0.26
-		return 0.975 * (1.0 - pow(1.0 - u_up, 2.25))
+		# Pure Newtonian free-flight rebound: y(tau) = low_y + v_up * tau - 0.5 * g * tau^2
+		var tau_up: float = (p - 0.50) * dur
+		var y_up: float = low_y + v_up * tau_up - 0.5 * GRAVITY_MPS2 * tau_up * tau_up
+		return maxf(low_y, y_up)
 	var u_ride: float = (p - 0.76) / 0.24
 	var s_ride: float = _smooth01(u_ride)
-	return lerpf(0.975, 0.87, s_ride)
+	return low_y + lerpf(0.975, 0.87, s_ride) * span_h
+
+
+static func evaluate_pocket_dribble_height(
+	raw_phase: float,
+	cycle_dur_sec: float = DEFAULT_DRIBBLE_CYCLE_SEC
+) -> float:
+	## Normalized [0..1] Newtonian pocket-dribble curve synced to floor impact at p = 0.50.
+	var low_y: float = BALL_RADIUS_M
+	var high_y: float = low_y + 0.80
+	var y_m: float = evaluate_newtonian_bounce_y(raw_phase, cycle_dur_sec, low_y, high_y, BALL_RESTITUTION)
+	return clampf((y_m - low_y) / (high_y - low_y), 0.0, 1.0)
 
 
 static func _compute_curved_dribble_ball_pos(
@@ -500,21 +646,19 @@ static func _compute_curved_dribble_ball_pos(
 	m: CharacterMeshBuilder.RigMetrics,
 	side_s: float,
 	phase: float,
-	intensity: float = 1.0
+	intensity: float = 1.0,
+	cycle_dur_sec: float = DEFAULT_DRIBBLE_CYCLE_SEC
 ) -> Vector3:
-	## True 3D curved dribble pocket trajectory (crescent/teardrop loop in BOTH XY and YZ planes):
-	## - Pocket catch/load (p=0.76..1.00..0.22): ball sweeps BACK & OUT into hip pocket (z ~ -0.25m, x wide)
-	## - Push-down (p=0.22..0.50): ball drives FORWARD & SLIGHTLY INWARD (z ~ -0.45m) ahead of foot
-	## - Elastic rebound (p=0.50..0.76): ball curves UP & BACK into rising catching hand
+	## True 3D curved dribble pocket trajectory combining Newtonian gravity bounce Y
+	## with an open crescent loop in XY/YZ planes synced to the mocap push-down cycle.
 	var p: float = fposmod(phase, 1.0)
-	var h_norm: float = evaluate_pocket_dribble_height(p)
 	var low_y: float = BALL_RADIUS_M
 	var high_y: float = m.hip_y * (0.94 if intensity >= 1.0 else 0.91)
-	var ball_y: float = lerpf(low_y, high_y, h_norm)
+	var ball_y: float = evaluate_newtonian_bounce_y(p, cycle_dur_sec, low_y, high_y, BALL_RESTITUTION)
 
 	# Forward-back crescent sweep: pocket back (-0.25) -> forward push impact (-0.45) -> curved return
-	var push_fwd: float = 0.5 - 0.5 * cos(p * TAU) # 0.0 at p=0/1 (hip pocket), 1.0 at p=0.5 (floor impact)
-	var arc_skew: float = sin(p * TAU) # +1 during push-down (p=0.25), -1 during rebound (p=0.75) -> real open 2D loop!
+	var push_fwd: float = 0.5 - 0.5 * cos(p * TAU)
+	var arc_skew: float = sin(p * TAU)
 	var pocket_x: float = m.shoulder_x + (0.145 + 0.085 * arc_skew * intensity - 0.045 * push_fwd * intensity) * m.h_scale
 	var pocket_z: float = (-0.255 - 0.195 * push_fwd * intensity - 0.045 * arc_skew * intensity) * m.h_scale
 	var xz_offset: Vector3 = rig_rot * Vector3(side_s * pocket_x, 0.0, pocket_z)
@@ -527,15 +671,15 @@ static func _compute_curved_dribble_hand_pos(
 	rig_rot: Basis,
 	m: CharacterMeshBuilder.RigMetrics,
 	side_s: float,
-	phase: float
+	phase: float,
+	cycle_dur_sec: float = DEFAULT_DRIBBLE_CYCLE_SEC
 ) -> Vector3:
 	## Hand rides outside-top of ball through pocket cushion, then drives deeply along a curved
-	## follow-through arc down to ~0.62*hip_y (never brick-walled high up as a stiff hanging stick!).
+	## follow-through arc down to ~0.62*hip_y synced with the Newtonian bounce push.
 	var p: float = fposmod(phase, 1.0)
-	var h_norm: float = evaluate_pocket_dribble_height(p)
+	var h_norm: float = evaluate_pocket_dribble_height(p, cycle_dur_sec)
 	var follow_depth_y: float = lerpf(m.hip_y * 0.62, m.hip_y * 0.99, clampf(h_norm * 1.12, 0.0, 1.0))
 	var hand_y: float = maxf(ball_world.y + BALL_RADIUS_M * 0.92, follow_depth_y)
-	# Hand wraps slightly outside-back in pocket hang, then rolls over top-front on push snap
 	var palm_side: float = side_s * lerpf(0.015, 0.068, h_norm)
 	var palm_z: float = lerpf(-0.025, 0.032, h_norm)
 	return Vector3(ball_world.x, hand_y, ball_world.z) + rig_rot * Vector3(palm_side, 0.0, palm_z)
